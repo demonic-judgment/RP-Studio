@@ -22,5 +22,8 @@ Thumbs.db
 *.log
 npm-debug.log*
 
+# jupyter
+.ipynb_checkpoints/
+
 # local agent workspace
 .workbuddy/

@@ -191,6 +191,9 @@ RP-Studio/
 ├─ public/favicon.svg
 ├─ public/_headers              # Workers 响应头：HTML no-cache / 哈希资源 immutable
 ├─ docs/                        # 界面截图
+├─ notebooks/
+│  ├─ anima_comfyui_api.ipynb   # 文生图自建后端：Anima + Turbo LoRA + FastAPI
+│  └─ hf_space_anima/           # 同一后端的 ZeroGPU Space（DiffSynth + gradio）
 └─ src/
    ├─ main.tsx                  # 入口：并行启动 DB + 挂载 App
    ├─ App.tsx                   # 背景层 + 左栏/内容列两栏铺满 + 抽屉编排 + 主题监听
@@ -409,7 +412,7 @@ return { text: "已注入提示", messages: ctx.messages };
 
   块之间用换行连接；全部禁用 / 为空时退回模型给的原文，绝不发空 prompt。角色外形不单独成块——需要角色名用 `{{char}}`，需要固定外观就写进硬编码块。
 - **预设**：`src/data/image-preset.json` 存默认的「生图 JSON 指令」「默认编排」「预览样例句」（开发服务器热更新，线上要重新构建）。`src/lib/image-presets.ts` 只负责读取与兜底：`prompt` 块缺失自动补回，字段写坏退回内置文案并在控制台警告。这份是**默认值**——已存在的空间 / 设置存的是各自的副本，新建空间或给旧数据补块时才取它。
-- **请求**：生图档案 = `endpoint` + `apiKey` + `params`(JSON) + `mode`。`mode: "edit"`（默认）走 multipart，底图是文件、`prompt` 是拼装结果，其余参数逐字段进表单；底图固定单张、字段名 `image`（所有网关都认），**不手写 Content-Type**。`mode: "generate"` 整体 JSON 打 `/v1/images/generations`，只给仅支持文生图的网关用。返回形状兼容 `data[].b64_json / url`、`images[]`、裸 `url`。比例固定 **1:1 方图**，默认 `size: 1024x1024`，非 1:1 的旧尺寸在规范化时降级到它。
+- **请求**：生图档案 = `endpoint` + `apiKey` + `params`(JSON) + `mode`。`mode: "edit"`（默认）走 multipart，底图是文件、`prompt` 是拼装结果，其余参数逐字段进表单；底图固定单张、字段名 `image`（所有网关都认），**不手写 Content-Type**。`mode: "generate"` 整体 JSON 打 `/v1/images/generations`，给只支持文生图的网关或自建后端用（见 4.8）。返回形状兼容 `data[].b64_json / url`、`images[]`、裸 `url`。比例固定 **1:1 方图**，默认 `size: 1024x1024`，非 1:1 的旧尺寸在规范化时降级到它。
 - **裁切压缩**：接口返回的图不管什么比例，落库前都按 1:1 居中 cover 裁切（短边铺满、长边居中截掉），再压成 1024×1024 WebP 0.86；超过体积上限再降一档到 768×768 / 0.72。空间底图走另一条链路：**不裁切**，只按长边 1280 等比缩小压成 WebP——参考图是给模型看人长什么样的，裁掉两侧可能正好裁掉发型、肩线或手里的道具。抓不到图（CORS / 外链）时退回原链接。
 - **底图固定**：所有图都以当前角色选中的那张（`character.active_seed`）为参考，画面差异只来自提示词；重新生图的多个版本因此天然处在同一起点。没选底图又开了图生图会直接提示去上传，不会退化成文生图。
   - 只留一张正面 3/4 视角的原因：给多角度参考（三视图）时模型会在几个朝向之间折中，脸和身材反而更容易跑偏；正面全身、双手双脚完整入画最稳。
@@ -419,13 +422,57 @@ return { text: "已注入提示", messages: ctx.messages };
 - **调度**：`generateImage()` 按「气泡 → 多版本」二维写 `images` 表，重新生图只追加不覆盖；绘图慢于聊天，撞上正在画时排队（单槽 FIFO，上限 4），换会话清空队列——那些任务绑的是上一个会话的气泡。`imageRun` 与 `stream` 分离，画图时聊天照常能发。
 - **悬浮画面**：`ImageStage.tsx` 是可拖拽 / 可缩放的 1:1 方图，默认宽度 = 聊天正文列宽 × 50%（量 `MessageList` 里 `data-chat-thread` 那个 `max-w-[760px]` 的实测宽度，不是整个内容区——桌面上内容区还要先扣掉 304 宽的左栏）；拖动与缩放只改内存，松手才 `setImageWidget(persist)`；右上角「重新生图 / 全部画面」与底部版本翻页平时淡出，hover / 聚焦淡入；`z-30` 压在抽屉（`z-40/50`）之下。`ImageGallery` 按气泡分组列出全部版本，可点选 / 删除。
 
-### 4.8 自建绘图后端
+### 4.8 绘图后端怎么选
 
-不想按张付钱时可以把 endpoint 指向自己搭的绘图服务，接口形状仍然按 OpenAI 的 `/v1/images/edits` 来。**应用侧只多一条档案，请求层没有分支**：`steps` / `cfg` / `denoise` / `sampler` 这类参数本来就逐字段铺进 multipart，`image-gen.ts` 不需要知道对面是谁。
+两条路按「要不要保住同一张脸」分：
 
-唯一要自己解决的是浏览器直连的两个限制：跨站请求带不上会话 cookie，且多数自建服务不发 CORS 头。常见做法是在本机起一个转发进程补 CORS，再用一个用户脚本把请求代过去（`GM_xmlhttpRequest` 走扩展网络栈，不吃同源 / SameSite）。
+- **图生图 → 直接买收费 API。** 换装、换动作、保持角色长相都靠底图，服务商的通用模型在这件事上比自己搭的更稳；按张计费，也不用盯显存。档案里 `mode: "edit"`，endpoint 指向服务商的 `/v1/images/edits`，Key 与 `params` 按它的文档填。能不能直连看服务商发不发 CORS 头；不发才需要在本机起转发进程补头（跨站请求带不上会话 cookie，必要时用扩展网络栈代请求）。
+- **文生图 → 自建 Anima 后端。** 没有底图约束，画面本来就跳，这时省钱比保脸重要。租一台 8G 显存的云 GPU 就够，`fast` 档单张 1024 方图 1–3 秒出（第一张要 20–60 秒，权重进显存）。`notebooks/anima_comfyui_api.ipynb` 把这条路打包好了：装 ComfyUI → 按清单下载底模 / 文本编码器 / VAE / Turbo LoRA（可加自己的）→ 起 ComfyUI → 用 FastAPI 包成 `/v1/images/generations` 并补 CORS → 自测出图。
 
----
+Anima 的权重分成三件：底模（DiT）+ Qwen3-0.6B 文本编码器 + Qwen Image VAE，分开加载，底模里没有 CLIP 和 VAE。节点图固定 `UNETLoader → LoraLoaderModelOnly → KSampler`，不加 `ModelSamplingAuraFlow` / shift。
+
+**三档采样**（`quality`）：采样器固定 `euler` + `simple`，加速 LoRA 强度 1.0。
+
+| 档位 | 步数 / CFG | 默认 LoRA | 负面词 | 速度（1024 方图） |
+| --- | --- | --- | --- | --- |
+| `fast`（默认） | 8 / 1 | Anima Turbo v0.2 | 不参与引导 | 1–3 秒 |
+| `balance` | 12 / 1 | Anima Turbo v0.2 | 不参与引导 | 约慢一半 |
+| `max` | 20 / 4 | 不用加速 LoRA | 参与引导 | 十秒左右 |
+
+档位和 LoRA 是配对的：Turbo 是在 `cfg=1` 下蒸馏的，配 4 步以外的步数、或把 CFG 提到 1.5 以上会过曝。所以只要档位有加速 LoRA（`max` 没有），接口会自动把它插到 LoRA 链第一位——临时加形象 / 服装 LoRA 时不用再手写加速那条；已显式传了加速 LoRA 则不重复插。手动把步数提到 20 以上或 cfg 超过 1.5 时，自动插进去的 Turbo LoRA 会被撤掉（显式传的不动）。
+
+**固定负面词**：接口里写死一段 `DEFAULT_NEGATIVE_PROMPT`（画质差、糊、坏手、缺手指、泛黄、人数 / 性别 / 年龄 / 衣服 / 纵深错），每次请求都拼进负面条件，请求带的 `negative_prompt` 只往后追加、摘不掉。`fast` / `balance` 是 `cfg=1` 的蒸馏采样，负面词完全不参与引导——要它生效就传 `quality: "max"`。
+
+**提示词**：Anima 吃 Danbooru 标签 + 自然语言，服务端在开头自动补 `best quality, score 7, very aesthetic, extremely detailed`（`QUALITY_PREFIX`；prompt 里已有 `masterpiece` / `best quality` 就不重复加）。画风由底模决定，写实向的描述塞进去只会得到一张糊得奇怪的图。
+
+**接口契约**（`mode: "generate"` 发的就是它）：
+
+| 字段 | 说明 |
+| --- | --- |
+| `prompt` | 必填，拼装后的最终提示词 |
+| `quality` | `fast` / `balance` / `max`，缺省 `fast`；写错会 400 并列出可选值 |
+| `negative_prompt` | 可选，只追加在服务端固定负面词之后 |
+| `model` | 可选，留空用默认底模或 notebook 第 2 节 `CUSTOM_DOWNLOADS` 里加的自定义底模（自动启用）；要临时换就填 **diffusion model 文件名**（不是服务商模型名），认不出会 400 并列出可用文件 |
+| `lora` | 可选，留空用 notebook 第 2 节 `CUSTOM_LORAS`（形象 / 服装）；传了就按字符串 / 字符串数组 / `{name, strength}` 数组覆盖。按 `quality` 自动把 Turbo LoRA 插到第一位，`"none"` 连自定义 LoRA 和 Turbo 一起关掉 |
+| `size` 或 `width` + `height` | 默认 `1024x1024`；吸附到 64 的倍数，夹在 512–1536；总面积超过 1.6MP 回 400 |
+| `steps` / `cfg` | 可选，盖掉档位值（别只改一个） |
+| `seed` | 缺省或 `-1` 随机 |
+| `n` | 1–4，对应 batch |
+
+档案里照抄这段：
+
+```json
+{
+  "quality": "fast",
+  "size": "1024x1024"
+}
+```
+
+返回 OpenAI 形状：`{ created, model, quality, data: [{ b64_json }] }`，图先转 WebP 再 base64、固定不返外链；`GET /health` 列出可用底模 / LoRA 以及 TE、VAE 是否齐（`missing`），`GET /v1/models` 给兼容客户端用。错误统一成 `{ error: { message } }`，`image-gen.ts` 直接读这句话展示。
+
+**接入注意**：浏览器在 https 页面里请求 http 会被当混合内容拦掉，映射出来的地址必须是 https（RunPod / Vast.ai 的端口代理、`cloudflared tunnel`、AutoDL 自定义服务都给 https）。公网暴露时给 notebook 设 `API_KEY`，RP-Studio 档案里填同一个值；不设也能用，只是谁拿到地址都能画。
+
+notebook 只依赖 ComfyUI 自带的 HTTP 接口（`/prompt` 提交、`/history` 轮询、`/view` 取图），不装自定义节点；换底模 / LoRA 改 notebook 第 2 节的 `CUSTOM_*`，请求参数里也能按次覆盖。同一份后端的 ZeroGPU 托管版在 `notebooks/hf_space_anima/`，接口形状一致，档案换个 endpoint 就切过去。
 
 ## 5. 开发与部署
 

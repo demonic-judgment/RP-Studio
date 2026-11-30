@@ -1,0 +1,29 @@
+# 已经用 Space 构建环境的同款约束解析过：
+#   gradio[oauth,mcp]==6.32.0 / spaces==0.52.1 / torch<=2.13.0 + 下面这些
+#   `pip install --dry-run` 通过，没有 ResolutionImpossible。
+diffsynth==2.2.3
+
+# 必须是 5.x：gradio 6.x 要求 huggingface-hub>=1.16,<3.0，而 transformers 4.x 要求
+# hub<1.0，两者互斥。5.x 顶层仍然有 Qwen3Model（由 define_import_structure 扫
+# models/*/__all__ 惰性注册），DiffSynth 那句 `from transformers import Qwen3Model` 能过。
+transformers>=5,<6
+
+# T5Tokenizer（google/t5-v1_1-xxl）走 sentencepiece 解析 spiece.model。
+#
+# protobuf 的版本是**硬校验**的，不能凭感觉写：
+#   sentencepiece 0.2.3 的 sentencepiece_model_pb2.py 头部就是
+#     _runtime_version.ValidateProtobufRuntimeVersion(Domain.PUBLIC, 7, 36, 1, '', ...)
+#   运行时低于 7.36.1 直接抛 "Runtime version cannot be older than the linked gencode"。
+# 两个坑都踩过了：裸写 `protobuf` 时镜像里已有的 4.25 不会升级（报的是
+# `cannot import name 'runtime_version'`）；给上界 `<7` 又会被 6.33 卡住。
+# 这条链上的错误信息都指向别处（tiktoken / protobuf 属性），只有看日志里的
+# "gencode X runtime Y" 才能定位。**别给 protobuf 加上界**，除非同时降 sentencepiece。
+protobuf>=7.36.1
+sentencepiece>=0.2.3,<0.3
+
+accelerate
+safetensors>=0.5.0
+einops>=0.8.0
+
+# 5.6G 权重下载，开着能快不少
+hf_transfer>=0.1.9
