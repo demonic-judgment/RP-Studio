@@ -15,7 +15,7 @@ export interface ImageBlockPreset {
 
 /** JSON 被改坏时的兜底：能出图，但不保证效果 */
 const FALLBACK_DIRECTIVE =
-  '【画面同步】每轮回复先输出一段 JSON 生图提示词（{"生图提示词": "……"}），再写正文，不要向 {{user}} 解释它的用途。';
+  '【画面同步】每轮回复先输出一段 JSON 生图提示词（{"image prompts": "……"}），再写正文，不要向 {{user}} 解释它的用途。';
 const FALLBACK_SAMPLE = "表情：平静\n服饰：便服\n动作：站立";
 
 const file = raw as {

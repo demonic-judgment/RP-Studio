@@ -132,7 +132,7 @@ function normalizeImageParams(raw: string | undefined, legacyModel?: string): st
   return JSON.stringify(value, null, 2);
 }
 
-/** 新建一条生图档案：默认图生图（multipart），文生图只是退路 */
+/** 新建一条生图档案：默认图生图（multipart）；文生图面向自建后端 / 只支持文生图的网关 */
 export function createImageProfile(
   patch: Partial<ImageProfile> & { model?: string } = {},
 ): ImageProfile {

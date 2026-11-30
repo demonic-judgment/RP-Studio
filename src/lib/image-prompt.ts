@@ -5,7 +5,7 @@ import { interpolate } from "./context";
  * 生图提示词的解析与拼装。
  *
  * 约定：聊天模型在正文里返回一段 JSON，其中某个键是绘图提示词
- * （推荐键名「生图提示词」，也认 image_prompt 等常见写法）。
+ * （推荐键名「生图提示词」，也认 image prompts、image_prompt 等常见写法）。
  * 这段 JSON 不显示在气泡里，只把提示词存进消息 meta，再按「生图提示词块」的
  * 顺序和硬编码片段拼成最终送进绘图模型的 prompt。
  */
@@ -26,6 +26,7 @@ const STRONG_KEYS = [
   "image_prompt",
   "imageprompt",
   "imagePrompt",
+  "image prompts",
   "drawing_prompt",
 ];
 
@@ -270,7 +271,7 @@ function parseJsonObject(raw: string): Record<string, unknown> | null {
  * 就按「"键名" : "值"」直接把那句话抠出来，并往外扩到包住它的大括号一起摘掉。
  */
 function scrapePrompt(text: string): { prompt: string; start: number; end: number } | null {
-  const key = `[^"'”’\\n]{0,10}(?:生图|绘图|画面|图像|出图)[^"'”’\\n]{0,10}提示词|image[_\\s-]?prompt|drawing[_\\s-]?prompt`;
+  const key = `[^"'”’\\n]{0,10}(?:生图|绘图|画面|图像|出图)[^"'”’\\n]{0,10}提示词|image[_\\s-]?prompts?|drawing[_\\s-]?prompts?`;
   const re = new RegExp(`["“'](?:${key})["”']\\s*[:：]\\s*["“]([\\s\\S]*?)["”]`, "i");
   const match = re.exec(text);
   if (!match) return null;
@@ -334,7 +335,7 @@ function maskRanges(text: string, ranges: { start: number; end: number }[]): str
 function looksLikeImageJson(fragment: string): boolean {
   const head = fragment.slice(0, 160);
   if (/"(生图|绘图|画面|图像|出图)[^"]{0,10}提示词/.test(head)) return true;
-  if (/"[\w\s-]{0,20}prompt"\s*[:：]/i.test(head)) return true;
+  if (/"[\w\s-]{0,20}prompts?"\s*[:：]/i.test(head)) return true;
   // 刚打出一个 `{` 或 `{"`，还没到键名：先按下不表，最多闪几百毫秒
   return /^\{\s*["']?\s*$/.test(head);
 }
@@ -344,7 +345,7 @@ function unclosedFenceIsImageJson(fragment: string): boolean {
   const body = fragment.replace(/^[^\n`]*\r?\n/, "");
   const head = body.slice(0, 200);
   if (/"(生图|绘图|画面|图像|出图)[^"]{0,10}提示词/.test(head)) return true;
-  if (/"[\w\s-]{0,20}prompt"\s*[:：]/i.test(head)) return true;
+  if (/"[\w\s-]{0,20}prompts?"\s*[:：]/i.test(head)) return true;
   return body.trim() === "" || /^\{\s*["']?\s*$/.test(body.slice(0, 40));
 }
 
@@ -452,7 +453,7 @@ export function extractImagePrompt(content: string): ExtractedImagePrompt {
   }
 
   if (!spans.length && !pending) {
-    if (import.meta.env.DEV && /生图|绘图|image[_ ]?prompt/i.test(src)) {
+    if (import.meta.env.DEV && /生图|绘图|image[_ ]?prompts?/i.test(src)) {
       console.warn("[生图] 回复里像是有生图 JSON，但没解析出来，原文：", content.slice(0, 400));
     }
     return { text: content, prompt: "", pending: false };

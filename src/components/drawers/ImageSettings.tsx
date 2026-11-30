@@ -92,8 +92,8 @@ export function ImageSettings() {
             图生图
           </p>
           <p className="mt-0.5 text-[11.5px] leading-relaxed text-fg-subtle">
-            建议先在空间设置里传好底图、再到角色里选一张 —— 双手双脚完整入画、脑袋正对前方，画面才稳。关掉后不生成图片，也不显示悬浮画面。
-            想换画风或构图，改下面的编排；想改「让角色返回 JSON」的约定，去空间设置的「上下文」。
+            建议直接用收费 API：换装、换动作都得靠底图，按张计费最省心。先在空间设置里传好底图、再到角色里选一张 —— 双手双脚完整入画、脑袋正对前方，画面才稳。
+            关掉后不生成图片，也不显示悬浮画面。想换画风或构图，改下面的编排；想改「让角色返回 JSON」的约定，去空间设置的「上下文」。
           </p>
         </div>
         <Switch
@@ -109,6 +109,9 @@ export function ImageSettings() {
             <p className="text-[12.5px] font-medium text-fg">生图模型</p>
             <p className="mt-0.5 text-[11.5px] leading-relaxed text-fg-subtle">
               共 {settings.imageModels.length} 条 · 当前使用「{active.name}」
+            </p>
+            <p className="mt-1 text-[11.5px] leading-relaxed text-fg-subtle">
+              图生图建议用收费 API；文生图建议自建后端 + LoRA，8G 显存就够。
             </p>
           </div>
           <Button
@@ -288,7 +291,14 @@ export function ImageSettings() {
       >
         {draft && (
           <div className="space-y-4 pb-1">
-            <Field label="请求方式" hint="图生图（推荐）需要底图；文生图不带底图，画面会跳脱">
+            <Field
+              label="请求方式"
+              hint={
+                draft.mode === "edit"
+                  ? "换装、换动作都得靠底图，建议直接用收费 API：按张计费，不用自己备卡。"
+                  : "建议租一台 8G 显存的云 GPU 自建后端；项目里的 notebooks/anima_comfyui_api.ipynb 跑完就有一个 /v1/images/generations。"
+              }
+            >
               <Segmented<ImageModelMode>
                 value={draft.mode}
                 onChange={changeMode}
@@ -308,11 +318,18 @@ export function ImageSettings() {
               />
             </Field>
 
-            <Field label="Endpoint" hint="原样请求，别漏 /v1；图生图一般以 /images/edits 结尾">
+            <Field
+              label="Endpoint"
+              hint={
+                draft.mode === "edit"
+                  ? "原样请求，别漏 /v1；图生图一般以 /images/edits 结尾"
+                  : "文生图以 /images/generations 结尾；自建服务填公网 https 地址，http 会被浏览器拦"
+              }
+            >
               <Input
                 value={draft.endpoint}
                 onChange={(event) => setDraft({ ...draft, endpoint: event.target.value })}
-                placeholder={DEFAULT_IMAGE_ENDPOINT}
+                placeholder={imageEndpointFor(draft.mode)}
                 spellCheck={false}
               />
             </Field>
@@ -340,7 +357,11 @@ export function ImageSettings() {
             <Field
               label="参数（JSON）"
               error={paramsError}
-              hint="model 必填；size 建议 1024x1024，其余按服务商文档加"
+              hint={
+                draft.mode === "edit"
+                  ? "model 必填；size 建议 1024x1024，其余按服务商文档加"
+                  : "model 填底模文件名；自建后端可再加 steps / cfg / lora"
+              }
               action={
                 <button
                   type="button"
