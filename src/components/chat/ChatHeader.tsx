@@ -20,7 +20,7 @@ export const ChatHeader = memo(function ChatHeader({
   space: Space;
   character: Character;
   session: Session | null;
-  /** 图生图开关：开启后主页出现悬浮画面组件 */
+  /** 实时绘制场景开关：开启后主页出现悬浮画面组件 */
   imageEnabled: boolean;
   onToggleImage: () => void;
   /** 只有窄屏用得上：桌面端空间与会话常驻在左栏 */
@@ -62,7 +62,7 @@ export const ChatHeader = memo(function ChatHeader({
   const actions = (
     <>
       <IconButton
-        label={imageEnabled ? "关闭图生图" : "开启图生图"}
+        label={imageEnabled ? "关闭实时绘制场景" : "开启实时绘制场景"}
         onClick={onToggleImage}
         className={cn(
           "h-9 w-9",

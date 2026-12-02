@@ -2,14 +2,13 @@ import { useState } from "react";
 import { Eye, EyeOff, ImageIcon, Plus, Trash2, X } from "lucide-react";
 import { useStore } from "../../lib/store";
 import {
-  DEFAULT_IMAGE_ENDPOINT,
-  DEFAULT_IMAGE_GENERATE_ENDPOINT,
   DEFAULT_IMAGE_PARAMS,
   activeImageProfile,
   createImageProfile,
   defaultImagePromptBlocks,
   endpointHost,
   imageEndpointFor,
+  imageModeLabel,
   normalizeEndpoint,
   paramModel,
 } from "../../lib/settings";
@@ -21,7 +20,7 @@ import { Modal } from "../ui/Modal";
 import { Pill, Segmented } from "../ui/Tabs";
 import { ImagePromptEditor } from "../image/ImagePromptEditor";
 
-/** 生图档案：一条 = 一个 endpoint + Key + 参数，默认图生图（multipart） */
+/** 生图档案：一条 = 一个 endpoint + Key + 参数，默认文生图（JSON） */
 export function ImageSettings() {
   const settings = useStore((s) => s.settings);
   const characters = useStore((s) => s.characters);
@@ -44,12 +43,7 @@ export function ImageSettings() {
   const dirty = !!draft && JSON.stringify(draft) !== baseline;
 
   const paramsCheck = safeJsonParse<Record<string, unknown>>(draft?.params ?? "{}");
-  const draftModel = paramModel(draft?.params ?? "");
-  const paramsError = !paramsCheck.ok
-    ? `JSON 无效：${paramsCheck.error}`
-    : draftModel
-      ? undefined
-      : "缺 model：填服务商给的模型名";
+  const paramsError = paramsCheck.ok ? undefined : `JSON 无效：${paramsCheck.error}`;
 
   const openEditor = (profile: ImageProfile) => {
     setDraft({ ...profile });
@@ -65,10 +59,14 @@ export function ImageSettings() {
 
   const changeMode = (mode: ImageModelMode) => {
     if (!draft) return;
-    // 端点还停留在另一模式的默认值时顺手换过去，省得用户自己改
-    const isDefaultEndpoint =
-      draft.endpoint === DEFAULT_IMAGE_ENDPOINT || draft.endpoint === DEFAULT_IMAGE_GENERATE_ENDPOINT;
-    setDraft({ ...draft, mode, endpoint: isDefaultEndpoint ? imageEndpointFor(mode) : draft.endpoint });
+    // 地址已经落在 /images/edits 或 /images/generations 上时，跟着换掉这段尾巴，
+    // 保住主机与版本号；自定义路径（认不出后缀）原样留着，由用户自己决定
+    const tail = mode === "generate" ? "/images/generations" : "/images/edits";
+    const current = normalizeEndpoint(draft.endpoint);
+    const endpoint = /\/images\/(edits|generations)$/i.test(current)
+      ? current.replace(/\/images\/(edits|generations)$/i, tail)
+      : draft.endpoint;
+    setDraft({ ...draft, mode, endpoint });
   };
 
   const handleSave = async () => {
@@ -89,15 +87,15 @@ export function ImageSettings() {
         <div className="min-w-0">
           <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-fg">
             <ImageIcon size={14} className="text-primary" />
-            图生图
+            实时绘制场景
           </p>
           <p className="mt-0.5 text-[11.5px] leading-relaxed text-fg-subtle">
-            建议直接用收费 API：换装、换动作都得靠底图，按张计费最省心。先在空间设置里传好底图、再到角色里选一张 —— 双手双脚完整入画、脑袋正对前方，画面才稳。
+            开启后角色每条回复都顺带画一张。优先走文生图：项目里的 Anima 笔记本跑起来就是一个自备模型，不用买闭源商业接口；图生图还在实验阶段，只建议拿一张角色面部大图当底图，用来让脸和画风稳定下来。
             关掉后不生成图片，也不显示悬浮画面。想换画风或构图，改下面的编排；想改「让角色返回 JSON」的约定，去空间设置的「上下文」。
           </p>
         </div>
         <Switch
-          label="图生图"
+          label="实时绘制场景"
           checked={settings.imageEnabled}
           onChange={(imageEnabled) => void setImageEnabled(imageEnabled)}
         />
@@ -111,7 +109,7 @@ export function ImageSettings() {
               共 {settings.imageModels.length} 条 · 当前使用「{active.name}」
             </p>
             <p className="mt-1 text-[11.5px] leading-relaxed text-fg-subtle">
-              图生图建议用收费 API；文生图建议自建后端 + LoRA，8G 显存就够。
+              建议优先用项目内置的 Anima 笔记本自建后端（notebooks/anima_comfyui_api.ipynb）：文生图更稳，也不依赖闭源商业接口。图生图是实验性功能，建议只拿角色面部大图当底图。
             </p>
           </div>
           <Button
@@ -183,19 +181,23 @@ export function ImageSettings() {
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       <span className="truncate text-[13px] font-medium text-fg">{profile.name}</span>
-                      {profile.mode === "generate" && (
-                        <span className="shrink-0 rounded-full bg-warning/12 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-                          文生图
-                        </span>
-                      )}
+                      <span
+                        className={cn(
+                          "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium",
+                          isActive ? "bg-[var(--bg)]/55 text-fg-muted" : "bg-surface text-fg-subtle",
+                        )}
+                      >
+                        {imageModeLabel(profile)}
+                      </span>
                       {!profile.apiKey.trim() && (
-                        <span className="shrink-0 rounded-full bg-warning/12 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-                          缺 Key
+                        <span className="shrink-0 rounded-full bg-surface px-1.5 py-0.5 text-[10px] text-fg-subtle">
+                          无 Key
                         </span>
                       )}
                     </span>
                     <span className="mt-0.5 block truncate text-[11px] text-fg-subtle">
-                      {model || "缺 model"} · {endpointHost(profile)}
+                      {model ? `${model} · ` : ""}
+                      {endpointHost(profile)}
                     </span>
                   </span>
                 </button>
@@ -254,7 +256,7 @@ export function ImageSettings() {
       </div>
 
       <p className="text-[11.5px] leading-relaxed text-fg-subtle">
-        画面固定按 1:1 方图出。没有底图时图生图会直接报错 —— 先在空间设置里上传底图，再到角色里选一张。
+        画面固定按 1:1 方图出。图生图没有底图时会直接报错 —— 先在空间设置里上传一张角色面部大图，再到角色里选一张。
       </p>
 
       <Modal
@@ -295,16 +297,16 @@ export function ImageSettings() {
               label="请求方式"
               hint={
                 draft.mode === "edit"
-                  ? "换装、换动作都得靠底图，建议直接用收费 API：按张计费，不用自己备卡。"
-                  : "建议租一台 8G 显存的云 GPU 自建后端；项目里的 notebooks/anima_comfyui_api.ipynb 跑完就有一个 /v1/images/generations。"
+                  ? "实验性：靠底图保住脸和画风，姿势与构图仍由提示词决定。建议只拿角色面部大图，效果最稳。"
+                  : "推荐：画面完全由提示词决定。项目里的 notebooks/anima_comfyui_api.ipynb 跑起来就是一个自建后端，不依赖闭源商业接口。"
               }
             >
               <Segmented<ImageModelMode>
                 value={draft.mode}
                 onChange={changeMode}
                 options={[
-                  { id: "edit", label: "图生图" },
                   { id: "generate", label: "文生图" },
+                  { id: "edit", label: "图生图" },
                 ]}
               />
             </Field>
@@ -314,7 +316,7 @@ export function ImageSettings() {
                 data-autofocus
                 value={draft.name}
                 onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-                placeholder="OpenAI 图像"
+                placeholder="Anima 自建"
               />
             </Field>
 
@@ -323,7 +325,7 @@ export function ImageSettings() {
               hint={
                 draft.mode === "edit"
                   ? "原样请求，别漏 /v1；图生图一般以 /images/edits 结尾"
-                  : "文生图以 /images/generations 结尾；自建服务填公网 https 地址，http 会被浏览器拦"
+                  : "文生图以 /images/generations 结尾；本机服务填 127.0.0.1，跨机器填公网 https 地址（http 会被浏览器拦）"
               }
             >
               <Input
@@ -359,8 +361,8 @@ export function ImageSettings() {
               error={paramsError}
               hint={
                 draft.mode === "edit"
-                  ? "model 必填；size 建议 1024x1024，其余按服务商文档加"
-                  : "model 填底模文件名；自建后端可再加 steps / cfg / lora"
+                  ? "model 可以留空；自建后端认底模文件名，商业接口要求时再填。size 固定 1:1"
+                  : "model 可以留空：自建后端留空就用默认底模。size 固定 1:1，其余按后端文档加"
               }
               action={
                 <button

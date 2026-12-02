@@ -239,7 +239,7 @@ export function ImageStage() {
             </span>
             <p className="px-4 text-[12px] font-medium text-fg-muted">还没有画面</p>
             <p className="px-5 text-[11px] leading-relaxed text-fg-subtle">
-              先在空间设置里传一张正面全身照的底图，再到角色里选一张 —— 画面会跟着每轮回复变化。
+              先在空间设置里传一张角色面部大图，再到角色里选一张 —— 画面会跟着每轮回复变化。
             </p>
           </div>
         )}
@@ -461,7 +461,7 @@ function ImageGallery({
         })}
         {!groups.length && (
           <p className="py-6 text-center text-[12px] text-fg-subtle">
-            还没有生成过画面。开启图生图后，角色每条回复都会带一张图。
+            还没有生成过画面。开启实时绘制场景后，角色每条回复都会带一张图。
           </p>
         )}
       </div>

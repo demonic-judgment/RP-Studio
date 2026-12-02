@@ -123,7 +123,7 @@ export function CharacterEditor() {
             <div className="min-w-0 flex-1 space-y-2">
               {seeds.length ? (
                 <p className="text-[11.5px] leading-relaxed text-fg-subtle">
-                  头像就是这个角色的底图（2:3 竖图）。想换头像就换一张底图；新图去空间设置的「基础」页上传。
+                  头像就是这个角色的底图（1:1 方图）。想换头像就换一张底图；新图去空间设置的「基础」页上传。
                 </p>
               ) : (
                 <>
@@ -162,8 +162,8 @@ export function CharacterEditor() {
             label="角色底图"
             hint={
               seeds.length
-                ? "从空间底图库里挑一张：图生图每轮都拿它重新画，画面变化只来自提示词。要加新图去空间设置的「基础」页上传"
-                : "空间底图库还是空的。先去空间设置的「基础」页传一张正面全身照，再回来选"
+                ? "从空间底图库里挑一张：图生图每轮都拿它重新画，画面变化只来自提示词。想要脸稳，传一张清晰的面部大图"
+                : "空间底图库还是空的。先去空间设置的「基础」页传一张清晰的面部大图，再回来选"
             }
           >
             {seeds.length ? (
@@ -178,7 +178,7 @@ export function CharacterEditor() {
                       title={selected ? "当前使用中" : "设为这个角色的底图"}
                       aria-label={selected ? "当前底图" : "设为这个角色的底图"}
                       className={cn(
-                        "block aspect-[2/3] w-[62px] overflow-hidden rounded-lg border transition-all",
+                        "block aspect-square w-[62px] overflow-hidden rounded-lg border transition-all",
                         selected
                           ? "border-primary ring-2 ring-primary/25"
                           : "border-line opacity-75 hover:border-primary/40 hover:opacity-100",
@@ -190,7 +190,7 @@ export function CharacterEditor() {
                 })}
               </div>
             ) : (
-              <div className="flex aspect-[2/3] w-[62px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line/80 bg-surface-2 text-[10.5px] text-fg-subtle">
+              <div className="flex aspect-square w-[62px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line/80 bg-surface-2 text-[10.5px] text-fg-subtle">
                 <ImageIcon size={16} />
                 未选择
               </div>

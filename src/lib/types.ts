@@ -295,8 +295,8 @@ export interface Workflow {
 /* -------------------------------- 生图 --------------------------------- */
 
 /**
- * edit = 图生图：multipart 上传底图打到 /v1/images/edits（默认，推荐）。
- * generate = 文生图：整体 JSON 打到 /v1/images/generations（没有底图时的退路）。
+ * generate = 文生图：整体 JSON 打到 /v1/images/generations（默认，推荐）。
+ * edit = 图生图：multipart 上传底图打到 /v1/images/edits（实验性，只建议拿角色面部大图当底图）。
  */
 export type ImageModelMode = "edit" | "generate";
 
@@ -403,7 +403,7 @@ export interface AppSettings {
   models: ModelProfile[];
   /** 当前激活档案的 id */
   activeModelId: string;
-  /** 图生图总开关：关闭后不解析 / 不生成 / 不显示悬浮画面 */
+  /** 实时绘制场景开关：关闭后不解析 / 不生成 / 不显示悬浮画面 */
   imageEnabled: boolean;
   /** 生图档案列表，至少一条；默认图生图 */
   imageModels: ImageProfile[];

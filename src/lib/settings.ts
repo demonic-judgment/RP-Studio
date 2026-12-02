@@ -101,30 +101,58 @@ export function createProfile(
 
 /* ------------------------------- 生图档案 -------------------------------- */
 
+/**
+ * 只放比例与张数：`model` 不再是必填项 —— 自建 Anima 后端认的是底模文件名，
+ * 留空就用 notebook 里配好的默认底模；商业接口要求 model 时用户自己加进去。
+ */
 const IMAGE_PARAM_DEFAULTS = {
-  model: "gpt-image-1",
-  /** 比例固定 1:1 方图（gpt-image-1 的 1024x1024），落库前还会再居中裁一次 */
+  /** 比例固定 1:1 方图，落库前还会再居中裁一次 */
   size: "1024x1024",
   n: 1,
 };
 
 export const DEFAULT_IMAGE_PARAMS = JSON.stringify(IMAGE_PARAM_DEFAULTS, null, 2);
-export const DEFAULT_IMAGE_ENDPOINT = "https://api.openai.com/v1/images/edits";
-export const DEFAULT_IMAGE_GENERATE_ENDPOINT = "https://api.openai.com/v1/images/generations";
+/** 默认指向项目自带的 Anima 笔记本（`notebooks/anima_comfyui_api.ipynb`，默认 8000 端口） */
+export const DEFAULT_IMAGE_ENDPOINT = "http://127.0.0.1:8000/v1/images/edits";
+export const DEFAULT_IMAGE_GENERATE_ENDPOINT = "http://127.0.0.1:8000/v1/images/generations";
 
 /** 切换图生图 / 文生图时用的默认端点 */
 export function imageEndpointFor(mode: ImageModelMode): string {
   return mode === "generate" ? DEFAULT_IMAGE_GENERATE_ENDPOINT : DEFAULT_IMAGE_ENDPOINT;
 }
 
+/**
+ * 从 endpoint 路径判断请求方式：`/images/generations` = 文生图，`/images/edits` = 图生图。
+ * 地址还没填完整或路径不标准时返回 null，交给档案自己的 mode 兜底。
+ */
+export function imageModeFromEndpoint(endpoint: string): ImageModelMode | null {
+  const url = normalizeEndpoint(endpoint);
+  if (!url) return null;
+  try {
+    const path = new URL(url).pathname.replace(/\/+$/, "").toLowerCase();
+    if (path.endsWith("/images/generations")) return "generate";
+    if (path.endsWith("/images/edits")) return "edit";
+  } catch {
+    /* 不是合法 URL：认不出就用 mode */
+  }
+  return null;
+}
+
+/** 列表里的请求方式后缀：以 endpoint 为准，认不出再退回 mode */
+export function imageModeLabel(profile: Pick<ImageProfile, "endpoint" | "mode">): string {
+  const mode = imageModeFromEndpoint(profile.endpoint) ?? profile.mode;
+  return mode === "generate" ? "文生图" : "图生图";
+}
+
 function normalizeImageParams(raw: string | undefined, legacyModel?: string): string {
   const parsed = raw?.trim() ? safeJsonParse<Record<string, unknown>>(raw) : null;
-  const value =
+  const value: Record<string, unknown> =
     parsed && parsed.ok && parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value)
       ? { ...(parsed.value as Record<string, unknown>) }
       : { ...IMAGE_PARAM_DEFAULTS };
-  if (typeof value.model !== "string" || !value.model.trim()) {
-    value.model = legacyModel?.trim() || IMAGE_PARAM_DEFAULTS.model;
+  // model 可留空；只有旧版档案把它存在 params 外面时才补回去
+  if (legacyModel?.trim() && (typeof value.model !== "string" || !value.model.trim())) {
+    value.model = legacyModel.trim();
   }
   // 老档案里存的是 2:3 的旧默认值：比例已改成 1:1，静默降下来，
   // 免得继续按竖图出图、落库时上下被裁掉一截
@@ -132,11 +160,11 @@ function normalizeImageParams(raw: string | undefined, legacyModel?: string): st
   return JSON.stringify(value, null, 2);
 }
 
-/** 新建一条生图档案：默认图生图（multipart）；文生图面向自建后端 / 只支持文生图的网关 */
+/** 新建一条生图档案：默认文生图（JSON）；图生图是实验性的，只在保住面部与画风时用 */
 export function createImageProfile(
   patch: Partial<ImageProfile> & { model?: string } = {},
 ): ImageProfile {
-  const mode: ImageModelMode = patch.mode === "generate" ? "generate" : "edit";
+  const mode: ImageModelMode = patch.mode === "edit" ? "edit" : "generate";
   const params = normalizeImageParams(patch.params, patch.model);
   const endpoint =
     normalizeEndpoint(patch.endpoint || "") || imageEndpointFor(mode);
@@ -152,7 +180,7 @@ export function createImageProfile(
 
 export const DEFAULT_IMAGE_PROFILE: ImageProfile = createImageProfile({
   id: "image-default",
-  name: "OpenAI 图像",
+  name: "Anima 自建",
 });
 
 /**
@@ -208,7 +236,7 @@ function normalizeImageBlocks(raw: unknown): ImagePromptBlock[] {
     const enabled = block.enabled !== false;
     const label = typeof block.label === "string" ? block.label : undefined;
     if (block.kind === "text") {
-      // 老设置的默认块写着「正方形 1:1 构图」，比例改成 2:3 后顺手换掉
+      // 老设置的默认块写着「正方形 1:1 构图」，中间有一版改成过 2:3，这里统一收回 1:1
       const content =
         typeof (block as { content?: unknown }).content === "string"
           ? upgradeImageDirective((block as { content: string }).content)

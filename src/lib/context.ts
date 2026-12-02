@@ -44,9 +44,9 @@ const LEGACY_IMAGE_DIRECTIVE = `【画面同步】每轮回复的最后，追加
 {"生图提示词": "……"}
 「生图提示词」是给图生图模型的自然语言画面描述：以 {{char}} 为主体，写清此刻的外貌、表情、动作、服装、镜头距离与角度、光线、场景氛围，五官、发型与服装基调与三视图参考（面部大图 / 正面 / 背面）保持一致；竖构图 2:3、人物居中偏上，画面里不要出现文字、字幕或对话气泡。这段 JSON 只用于生成画面，不要在正文里复述，也不要向 {{user}} 解释它的用途。`;
 
-/** 旧预设里的比例文案，2:3 改造后需要静默替换（老角色卡 / 老设置里存着原文） */
-const LEGACY_ASPECT_TEXT = "正方形 1:1 构图";
-export const CURRENT_ASPECT_TEXT = "竖构图 2:3、人物居中偏上";
+/** 旧预设里的比例文案：中间有一版改成过竖构图 2:3，现在统一回 1:1 方图 */
+const LEGACY_ASPECT_TEXTS = ["竖构图 2:3、人物居中偏上", "竖构图 2:3"];
+export const CURRENT_ASPECT_TEXT = "正方形 1:1 构图、人物居中";
 
 /**
  * 底图口径的历代说法：一张底图 →「正面 / 侧面 / 背面」→「面部大图 / 正面 / 背面」
@@ -67,11 +67,16 @@ const LEGACY_VIEW_TEXTS: Array<[legacy: string, current: string]> = [
   ["三视图参考", "底图"],
 ];
 
-/** 把老预设里的 1:1 换成 2:3；没命中就原样返回，可重复调用 */
+/**
+ * 把老预设里的 2:3 收回 1:1；没命中就原样返回，可重复调用。
+ * 替换目标不含替换源，所以跑几遍都不会再变。
+ */
 export function upgradeImageAspect(content: string): string {
-  return content.includes(LEGACY_ASPECT_TEXT)
-    ? content.replace(LEGACY_ASPECT_TEXT, CURRENT_ASPECT_TEXT)
-    : content;
+  let next = content;
+  for (const legacy of LEGACY_ASPECT_TEXTS) {
+    if (next.includes(legacy)) next = next.split(legacy).join(CURRENT_ASPECT_TEXT);
+  }
+  return next;
 }
 
 /**
@@ -279,7 +284,7 @@ export function assembleContext(params: {
       }
       case "image": {
         if (!imageEnabled) {
-          trace.push({ blockId: block.id, kind: block.kind, count: 0, note: "图生图未开启" });
+          trace.push({ blockId: block.id, kind: block.kind, count: 0, note: "实时绘制场景未开启" });
           break;
         }
         const content = interpolate(block.content, charVars).trim();

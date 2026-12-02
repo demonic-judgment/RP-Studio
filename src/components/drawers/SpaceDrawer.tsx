@@ -287,12 +287,12 @@ export function SpaceDrawer() {
 
               <Field
                 label="底图库"
-                hint="这里上传的图供空间内所有角色挑选。一张正面全身照最稳：双手双脚完整入画，脑袋正对前方、不要歪斜。建议事先洗一下底图，现代人物洗成西装与白衬衫、古风人物洗成白色轻纱汉服，换装换动作不容易跑形"
+                hint="这里上传的图供空间内所有角色挑选。图生图建议只用角色面部大图：正脸、五官清晰、光线均匀，缩略图按 1:1 裁切——脸和画风最不容易跑。建议事先洗一下底图，现代人物洗成西装与白衬衫、古风人物洗成白色轻纱汉服，换装换动作不容易跑形"
               >
                 <div className="flex flex-wrap gap-2">
                   {seeds.map((src) => (
                     <div key={src} className="group/seed relative">
-                      <div className="aspect-[2/3] w-[64px] overflow-hidden rounded-lg border border-line">
+                      <div className="aspect-square w-[64px] overflow-hidden rounded-lg border border-line">
                         <img src={src} alt="底图" className="h-full w-full object-cover" />
                       </div>
                       <button
@@ -310,7 +310,7 @@ export function SpaceDrawer() {
                     onClick={() => seedInputRef.current?.click()}
                     disabled={uploadingSeed}
                     title="上传底图，可多选"
-                    className="flex aspect-[2/3] w-[64px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line/80 bg-surface-2 text-fg-subtle transition-colors hover:border-primary/50 hover:text-fg-muted disabled:opacity-60"
+                    className="flex aspect-square w-[64px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line/80 bg-surface-2 text-fg-subtle transition-colors hover:border-primary/50 hover:text-fg-muted disabled:opacity-60"
                   >
                     <Upload size={15} />
                     <span className="text-[10px]">{uploadingSeed ? "…" : "上传"}</span>
@@ -319,7 +319,7 @@ export function SpaceDrawer() {
                 <p className="mt-2 text-[11px] leading-relaxed text-fg-subtle">
                   {seeds.length
                     ? "每个角色在角色编辑里挑其中一张，图生图每轮都拿它重新画。"
-                    : "还没有底图。想用图生图，先在这里传一张，再去角色里选。"}
+                    : "还没有底图。图生图要先在这里传一张角色面部大图，再去角色里选。"}
                 </p>
                 <input
                   ref={seedInputRef}

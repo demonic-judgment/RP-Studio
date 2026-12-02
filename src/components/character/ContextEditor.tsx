@@ -57,7 +57,7 @@ export function ContextEditor({
   profileRunning: boolean;
   history: Message[];
   userName: string;
-  /** 图生图开关：关着时「生图 JSON 预设」不显示、也不参与装配 */
+  /** 实时绘制场景开关：关着时「生图 JSON 预设」不显示、也不参与装配 */
   imageEnabled: boolean;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -432,7 +432,7 @@ export function ContextEditor({
                           />
                           <div className="flex items-start justify-between gap-2">
                             <p className="text-[11px] leading-relaxed text-fg-subtle">
-                              建议保留 4 项结构：改了格式，模型可能就不按 JSON 回了。顶栏关掉「图生图」时这段不生效。
+                              建议保留 4 项结构：改了格式，模型可能就不按 JSON 回了。顶栏关掉「实时绘制场景」时这段不生效。
                             </p>
                             <button
                               type="button"

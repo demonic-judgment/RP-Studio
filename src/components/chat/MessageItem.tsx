@@ -42,7 +42,7 @@ interface MessageItemProps {
   name: string;
   /** 头像的 emoji 兜底（角色没选底图、或图挂了时用它） */
   avatarEmoji: string;
-  /** 角色底图：有值时头像就是这张 2:3 竖图，用户消息不传 */
+  /** 角色底图：有值时头像就是这张 1:1 方图，用户消息不传 */
   avatarSeed?: string;
   streaming?: boolean;
   /** 流式运行态：起始时间与实时日志，喂给顶部的活动流 */
@@ -174,7 +174,7 @@ function MessageItemBase({
     );
   }
 
-  // 角色头像 = 这个角色的底图（2:3 竖图）；没有底图时退回 emoji 圆点
+  // 角色头像 = 这个角色的底图（1:1 方图）；没有底图时退回 emoji 圆点
   const avatarNode = avatarSeed ? (
     <CharacterAvatar seed={avatarSeed} emoji={avatarEmoji} className="w-[17px]" emojiSize={11} />
   ) : (

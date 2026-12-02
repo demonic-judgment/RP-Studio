@@ -11,7 +11,7 @@ export function characterSeed(
 }
 
 /**
- * 角色头像 = 这个角色的底图，2:3 圆角矩形。
+ * 角色头像 = 这个角色的底图，1:1 圆角矩形。
  *
  * 底图缺图 / 加载失败时退回 emoji 占位，盒子比例不变，
  * 免得列表、消息头在切角色时跳一下。
@@ -26,7 +26,7 @@ export function CharacterAvatar({
 }: {
   seed: string;
   emoji: string;
-  /** 只管宽度；高度按 2:3 自动算 */
+  /** 只管宽度；高度按 1:1 自动算 */
   className?: string;
   rounded?: string;
   emojiSize?: number;
@@ -39,7 +39,7 @@ export function CharacterAvatar({
   return (
     <span
       className={cn(
-        "relative block aspect-[2/3] shrink-0 overflow-hidden bg-surface-2",
+        "relative block aspect-square shrink-0 overflow-hidden bg-surface-2",
         rounded,
         className,
       )}

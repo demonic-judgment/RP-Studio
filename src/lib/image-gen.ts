@@ -4,8 +4,8 @@ import { safeJsonParse } from "./utils";
 import { dataUrlToBlob, prepareGeneratedImage } from "./image";
 
 /**
- * 绘图请求：图生图走 OpenAI 兼容的 multipart（打 /v1/images/edits，角色底图作为单张文件上传），
- * 文生图走 JSON（打 /v1/images/generations）—— 收费 API 和自建后端都按这两种形状接。
+ * 绘图请求：文生图走 JSON（打 /v1/images/generations），图生图走 OpenAI 兼容的 multipart
+ * （打 /v1/images/edits，角色底图作为单张文件上传）—— 自建后端和商业接口都按这两种形状接。
  *
  * 参数 JSON 是「请求体」的同义词：JSON 模式整体作为 body，multipart 模式逐字段
  * 写进表单（对象/数组序列化成 JSON 字符串）。应用只额外注入 prompt 与 image。
@@ -184,7 +184,7 @@ export async function requestImage({
   if (config.mode === "edit") {
     const source = (baseImages ?? []).find((src) => Boolean(src && src.trim())) ?? "";
     if (!source) {
-      throw new Error("图生图需要底图：在空间设置里上传一张正面全身照的底图，或把生图档案切成文生图");
+      throw new Error("图生图需要底图：在空间设置里上传一张角色面部大图，再到角色里选一张，或把生图档案切成文生图");
     }
     const blob = await sourceToBlob(source);
     const headers = config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : undefined;
@@ -196,7 +196,7 @@ export async function requestImage({
       signal,
     });
   } else {
-    if (!model) throw new Error("生图参数里缺少 model，无法发起请求");
+    // model 不是必填：自建 Anima 后端留空就用默认底模，商业接口要 model 时用户自己在参数里加
     res = await fetch(endpoint, {
       method: "POST",
       headers: {

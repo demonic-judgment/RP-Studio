@@ -103,7 +103,7 @@ interface Store {
   saveModel: (profile: ModelProfile) => Promise<void>;
   removeModel: (id: string) => Promise<void>;
   setActiveModel: (id: string) => Promise<void>;
-  /** 图生图总开关：关掉即停止解析 / 生图 / 悬浮画面 */
+  /** 实时绘制场景总开关：关掉即停止解析 / 生图 / 悬浮画面 */
   setImageEnabled: (enabled: boolean) => Promise<void>;
   saveImageModel: (profile: ImageProfile) => Promise<void>;
   removeImageModel: (id: string) => Promise<void>;
@@ -179,7 +179,7 @@ async function withImageDirective(spaces: Space[]): Promise<Space[] | null> {
   for (const space of spaces) {
     const blocks = space.contextBlocks ?? [];
     const hasBlock = blocks.some((block) => block.kind === "image");
-    // 已有预设的空间：只把老文案里的 1:1 换成 2:3，用户自己改过的内容不动
+    // 已有预设的空间：按现行文案升级（比例收回 1:1、清掉旧视图措辞），用户自己改过的内容不动
     const contextBlocks = hasBlock
       ? blocks.map((block) => {
           if (block.kind !== "image") return block;
@@ -592,8 +592,8 @@ export const useStore = create<Store>((set, get) => ({
     const profile = activeImageProfile(settings);
     if (profile.mode === "edit" && baseImages.length === 0) {
       get().toast({
-        title: "图生图缺少底图",
-        description: "在空间设置里上传底图，再到角色里选一张，或把生图档案切成文生图",
+        title: "缺少角色底图",
+        description: "图生图要一张角色面部大图：去空间设置里上传，再到角色里选一张；或把生图档案切成文生图",
         variant: "error",
       });
       drainImageQueue();
