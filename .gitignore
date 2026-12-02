@@ -25,5 +25,9 @@ npm-debug.log*
 # jupyter
 .ipynb_checkpoints/
 
+# python
+__pycache__/
+*.py[cod]
+
 # local agent workspace
 .workbuddy/

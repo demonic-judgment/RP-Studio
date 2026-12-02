@@ -25,5 +25,9 @@ accelerate
 safetensors>=0.5.0
 einops>=0.8.0
 
+# /v1/images/edits 是 multipart：没有它 FastAPI 的 request.form() 直接 500
+# （报 "python-multipart must be installed"）。图生图用不上也别删，删了整个接口挂掉。
+python-multipart>=0.0.9
+
 # 5.6G 权重下载，开着能快不少
 hf_transfer>=0.1.9

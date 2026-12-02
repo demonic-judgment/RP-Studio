@@ -4,7 +4,8 @@ ComfyUI 那套（常驻服务 + 节点图）在 ZeroGPU 上跑不了：GPU 只�
 函数执行期间挂到进程上。这里换成 DiffSynth 直接加载，权重仍是 ComfyUI 单文件，
 和本地 notebook 用的是同一份文件，不需要转换成 diffusers 目录。
 
-   POST /v1/images/generations   OpenAI 形状，RP-Studio 直接能用
+   POST /v1/images/generations   OpenAI 形状，文生图，RP-Studio 直接能用
+   POST /v1/images/edits         OpenAI 形状的 multipart，图生图（参考图字段名 image）
    POST /probe                   只挂载 GPU、不加载模型，用来单测"进 GPU 要多久"
    GET  /diag                    看配额身份（X-IP-Token）、每个权重被认成什么、boot 耗时
 
@@ -13,17 +14,22 @@ ComfyUI 那套（常驻服务 + 节点图）在 ZeroGPU 上跑不了：GPU 只�
   outside_ms  请求总耗时减 worker_ms，含排队 + 权重 stream + 传图
   queue       这一段才是 ZeroGPU 的固定成本，压不下来
 
+图生图走的是 Anima Reference Adapter（在 ComfyUI 那边是一个自定义节点），
+DiffSynth 没有这个能力，移植版在 anima_ref.py，参数口径和 notebook 保持一致。
+
 环境变量：
   ANIMA_MODEL_ID        底模（DiT）所在仓库，默认 circlestone-labs/Anima
   ANIMA_DIFFUSION_FILE  仓库里的 DiT 文件名，默认 anima-base-v1.0.safetensors
   ANIMA_BASE_REPO       TE / VAE 所在仓库，默认同上（换底模时不用动，除非它自带这几件）
   ANIMA_TURBO_LORA      要融合的涡轮 LoRA，默认官方 v0.2；设成 none 就不融合
   ANIMA_TURBO_BUILTIN   底模自带涡轮蒸馏时设 1：保留 turbo 的步数/时长口径，但跳过 LoRA 融合
+  ANIMA_REF_ADAPTER     图生图的参考适配器，默认 v2 r64；设成 none 就不下，/edits 回 501
   LOAD_MODEL            "0" 时跳过加载（只测挂载），默认 "1"
   GPU_DURATION          声明秒数（默认 3）。调度预算 = round(3 × 1.5) = 4 秒
   DURATION_FACTOR       客户端提交前会把声明值乘这个数（Blackwell 半卡 = 1.5），这里先除掉；
                         声明值只能是整数（小数会被 `.seconds` 截断），所以预算只有 2/3/4/6/8 几档
   PER_MP_SEC            「每步每百万像素」的算力增量，只在超出 1024² / 12 步时才起作用
+  REF_SEC               参考图编码（VAE + 28 个 block 一遍）的固定增量，只在图生图时加
 
 接口约定：`quality` 是档位别名，只有两个值 —— fast（8 步）、high（12 步），
 都跑在 cfg 1，声明值都是 3 秒（调度预算是 4 秒）。`steps` / `cfg` 可覆盖档位。
@@ -62,9 +68,11 @@ from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 from huggingface_hub import hf_hub_download, snapshot_download  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageOps  # noqa: E402
 
 from diffsynth.pipelines.anima_image import AnimaImagePipeline, ModelConfig  # noqa: E402
+
+import anima_ref  # noqa: E402  同目录的移植版参考适配器，见文件头的说明
 
 
 # ---------------------------------------------------------------- 环境与路径
@@ -126,6 +134,26 @@ TURBO_ACTIVE = TURBO_BUILTIN or not LORA_OFF
 FUSE_LORA = TURBO_ACTIVE and not TURBO_BUILTIN and not LORA_OFF
 LORA_SCALE = float(os.environ.get("ANIMA_LORA_SCALE", "1.0"))
 
+# 图生图的参考适配器：183M 的纯 LoRA + 一段「参考帧怎么进 attention」的推理补丁。
+# 和涡轮 LoRA 相反，它**不能** fuse 进底模：只有带参考图的那几次 forward 才该生效，
+# fuse 进去就撤不回来（见 anima_ref.RefAdapter）。
+REF_ADAPTER_FILE = os.environ.get("ANIMA_REF_ADAPTER", "anima_ref_adapter_v2_r64.safetensors").strip()
+REF_ADAPTER_REPO = os.environ.get("ANIMA_REF_ADAPTER_REPO", "ElectronGirl/anima-ref-adapter")
+REF_OFF = REF_ADAPTER_FILE.lower() in ("", "0", "none", "off", "false")
+REF_MEGAPIXELS = float(os.environ.get("REF_MEGAPIXELS", "1.0"))
+# 涡轮档（低步数 + cfg 1）用 1.0：参考在两个分支里都参与，但不多跑一遍模型。
+# base 档（cfg 4.5）要 4.5 才推得住角色 —— 和 notebook 的 REF_GUIDANCE_TURBO / _BASE 同一套判据，
+# 都是「cfg ≤ 1.5 且步数 < 20 算 turbo」。
+REF_GUIDANCE = float(os.environ.get("REF_GUIDANCE", "1.0"))
+REF_GUIDANCE_BASE = float(os.environ.get("REF_GUIDANCE_BASE", "4.5"))
+REF_END = float(os.environ.get("REF_END", "1.0"))
+REF_STRENGTH = float(os.environ.get("REF_STRENGTH", "1.0"))
+
+
+def _default_ref_guidance(steps: int, cfg: float) -> float:
+    """请求没传 `ref_guidance` 时按口径挑：turbo 档 1.0（不多跑模型），base 档 4.5。"""
+    return REF_GUIDANCE if (cfg <= 1.5 and steps < 20) else REF_GUIDANCE_BASE
+
 LOAD_MODEL = os.environ.get("LOAD_MODEL", "1") != "0"
 # 挂了涡轮 LoRA 就必须用 8 步 / cfg 1：它在 cfg=1 下蒸馏，用 4.5 会过饱和。
 # 4 秒是实测出来的常数（不是「估出来的 3.6 加余量」）：见下面 BASE_SEC 那段。
@@ -172,6 +200,9 @@ QUALITY_PRESETS = (
 # 上面算出来的是**真实耗时**（秒）。真正交给调度器的还得先除掉 DURATION_FACTOR：
 PER_MP_SEC = float(os.environ.get("PER_MP_SEC", "0.04"))
 BASE_SEC = float(os.environ.get("BASE_SEC", "3.4"))
+# 参考图编码：VAE 编一张 1MP 的图 + 它过一次 28 个 block（只为拿 K/V）。
+# 实测口径见 README 的「图生图」一节，比一步采样略贵，按 0.2 秒算。
+REF_SEC = float(os.environ.get("REF_SEC", "0.2"))
 
 # 声明值到调度器还要过三道手，三道都改变数值（spaces/zero/）：
 #   1. wrappers/_wrappers.py: process_duration -> timedelta(seconds=duration)
@@ -214,6 +245,7 @@ TOKENIZER_FILES = [
 _BOOT: dict[str, Any] = {"started": time.time(), "load_s": None}
 
 pipe: AnimaImagePipeline | None = None
+ref_adapter: anima_ref.RefAdapter | None = None
 _ASSETS: dict[str, str] = {}
 
 
@@ -257,6 +289,16 @@ def _download_assets() -> dict[str, str]:
     if FUSE_LORA:
         lora_dir = _repo_dir(LORA_REPO, "lora")
         assets["lora"] = hf_hub_download(LORA_REPO, LORA_FILE, local_dir=str(lora_dir))
+    if not REF_OFF:
+        # 适配器单独一个目录：换底模、换涡轮都不必重下它。
+        # 下载失败只让图生图下线（/edits 回 501），别把整个 Space 拖死。
+        try:
+            ref_dir = _repo_dir(REF_ADAPTER_REPO, "ref")
+            assets["ref_adapter"] = hf_hub_download(
+                REF_ADAPTER_REPO, REF_ADAPTER_FILE, local_dir=str(ref_dir)
+            )
+        except Exception as exc:
+            print(f"[boot] 参考适配器没下下来，图生图不可用：{type(exc).__name__}: {exc}", flush=True)
     _BOOT["download_s"] = round(time.perf_counter() - t0, 1)
     print(f"[boot] 权重就绪，用时 {_BOOT['download_s']}s", flush=True)
     return assets
@@ -436,6 +478,39 @@ def _identify(assets: dict[str, str]) -> dict[str, Any]:
     return out
 
 
+def _install_ref_adapter(path: str) -> dict[str, Any]:
+    """把参考适配器的 hook 挂到 DiT 上（权重留在 CPU，用到时才按设备/精度转）。
+
+    只挂 hook、不 fuse：参考只在带参考图的那几次 forward 里生效，走完就 `release()`。
+    匹配不上的模块数不为零会照实记下来 —— 换底模后结构变了，`/diag` 一眼能看出来。
+
+    装不上不算致命：图生图下线，文生图照跑。适配器是后来才有的能力，不该有能力
+    把一个已经能出图的 Space 变成启动失败。
+    """
+    t0 = time.perf_counter()
+    global ref_adapter
+    ref_adapter = None
+    try:
+        if pipe is None:
+            raise RuntimeError("DiT 没加载出来，适配器挂不上去")
+        adapter = anima_ref.RefAdapter(path, REF_STRENGTH)
+        info = adapter.install(pipe.dit)
+        ref_adapter = adapter
+    except Exception as exc:
+        _BOOT["ref_adapter_error"] = f"{type(exc).__name__}: {exc}"
+        traceback.print_exc()
+        print("[boot] 参考适配器没装上，图生图不可用，文生图不受影响", flush=True)
+        return {"error": _BOOT["ref_adapter_error"]}
+
+    info["sec"] = round(time.perf_counter() - t0, 1)
+    print(
+        f"[boot] 参考适配器就绪：{info['matched']}/{info['targets']} 个模块，"
+        f"slots={list(info['slots'])}，用时 {info['sec']}s",
+        flush=True,
+    )
+    return info
+
+
 if LOAD_MODEL:
     _t = time.perf_counter()
     try:
@@ -469,6 +544,11 @@ if LOAD_MODEL:
         # ZeroGPU 打包/搬运的量和不挂 LoRA 时一样。
         if FUSE_LORA and _ASSETS.get("lora"):
             _BOOT["lora"] = _fuse_turbo_lora(pipe, _ASSETS["lora"], LORA_SCALE)
+
+        # 参考适配器只挂 forward hook，权重留在 CPU，.to("cuda") 之后按需转一份，
+        # 不影响冷启动要搬的那 4.2G（适配器 183M，只在图生图请求里才动）。
+        if not REF_OFF and _ASSETS.get("ref_adapter"):
+            _BOOT["ref_adapter"] = _install_ref_adapter(_ASSETS["ref_adapter"])
 
         pipe.to("cuda")
         _BOOT["load_s"] = round(time.perf_counter() - _t, 1)
@@ -548,7 +628,23 @@ def _estimate_duration(*args: Any, **kwargs: Any) -> int:
     # cfg>1 时每个 timestep 要跑正负两个分支，forward 次数直接翻倍 —— 现在写成显式的
     # 分支数，不再用 0.55 这种魔法系数，改 cfg 时估出来的数才对得上。
     branches = 2 if cfg > 1.0 else 1
-    real_seconds = BASE_SEC + steps * PER_MP_SEC * mega * branches
+
+    # 图生图：参考图先要编一次（VAE + 28 个 block 一遍）；ref_guidance 不是 1 时，
+    # 每一步还要多跑一路「不带参考」的分支 —— 这也是为什么涡轮档默认让它留在 1.0。
+    extra = 0.0
+    ref_image = pick("ref_image", 7)
+    if ref_image is not None:
+        try:
+            raw = kwargs.get("ref_guidance")
+            ref_guidance = _default_ref_guidance(steps, cfg) if raw in (None, "") else float(raw)
+            ref_end = float(kwargs.get("ref_end") or REF_END)
+        except (TypeError, ValueError):
+            ref_guidance, ref_end = _default_ref_guidance(steps, cfg), REF_END
+        if ref_guidance != 1.0 and ref_end > 0:
+            branches += 1
+        extra = REF_SEC
+
+    real_seconds = BASE_SEC + steps * PER_MP_SEC * mega * branches + extra
     declared = real_seconds / max(0.1, DURATION_FACTOR) * DURATION_MARGIN
     return max(MIN_DURATION, int(math.ceil(declared)))
 
@@ -572,6 +668,97 @@ def _encode(image: Image.Image) -> str:
 
 def _noop_progress(iterable):
     return iterable
+
+
+# ---------------------------------------------------------------- 图生图
+# 走参考适配器，不是像素级 img2img：参考图不进 latent 初始化，只作为额外的 K/V 进 attention，
+# 所以构图和姿势仍然跟着提示词走，脸、发型、服装、画风从参考图里来。
+
+
+def _dit_step(latents, timestep, branch: dict[str, Any], kv) -> Any:
+    """一次 DiT 前向。kv 为 None 时就是普通文生图那一次（和 model_fn_anima 等价）。"""
+    x = latents.unsqueeze(2)
+    ts = timestep / 1000
+    t5 = branch.get("t5xxl_ids")
+    if kv is not None:
+        out = anima_ref.forward_asym(pipe.dit, x, ts, branch["prompt_emb"], kv, t5)
+    else:
+        out = pipe.dit(x=x, timesteps=ts, context=branch["prompt_emb"], t5xxl_ids=t5)
+    return out.squeeze(2)
+
+
+def _run_edit(
+    prompt: str,
+    negative: str,
+    steps: int,
+    cfg: float,
+    width: int,
+    height: int,
+    seed: int | None,
+    ref_latent: Any,
+    ref_guidance: float,
+    ref_end: float,
+    correction: str,
+    sigma_shift: float | None,
+) -> Any:
+    """出一张图生图结果。
+
+    采样循环是 `AnimaImagePipeline.__call__` 的复刻，唯一的差别是**每步多算一路**：
+    带参考的正面、带参考的负面、不带参考的负面，三路按 anima_ref.combine_guidance 合成。
+    DiffSynth 的 `cfg_guided_model_fn` 只会跑正负两路，塞不进参考引导，所以这里自己转循环。
+    各单元（形状检查、噪声初始化、提示词编码）仍然复用 pipeline 的，不重复实现。
+    """
+    pipe.scheduler.set_timesteps(steps, denoising_strength=1.0, shift=sigma_shift)
+    shared: dict[str, Any] = {
+        "cfg_scale": cfg,
+        "input_image": None,  # 参考图不做 latent 初始化，它只走 attention
+        "denoising_strength": 1.0,
+        "height": height,
+        "width": width,
+        "seed": seed,
+        "rand_device": "cpu",
+        "num_inference_steps": steps,
+    }
+    posi: dict[str, Any] = {"prompt": prompt}
+    nega: dict[str, Any] = {"negative_prompt": negative}
+    for unit in pipe.units:
+        shared, posi, nega = pipe.unit_runner(unit, pipe, shared, posi, nega)
+
+    adapter = ref_adapter
+    kv = None
+    if adapter is not None:
+        # 目标 latent 的高度决定参考帧的 RoPE 偏移，所以每张图按实际尺寸算一次（同尺寸会命中缓存）。
+        kv = anima_ref.encode_reference(
+            adapter, pipe.dit, ref_latent, target_height=shared["latents"].shape[-2]
+        )
+
+    # ref_end 是「引导停在第几步」的进度比例；1.0 表示全程，0.6 少跑 40% 的额外分支。
+    window = max(0, min(steps, round(ref_end * steps)))
+
+    pipe.load_models_to_device(["dit"])
+    try:
+        for progress_id, timestep in enumerate(pipe.scheduler.timesteps):
+            ts = timestep.unsqueeze(0).to(dtype=pipe.torch_dtype, device=pipe.device)
+            if adapter is not None:
+                adapter.enabled = True
+            pos = _dit_step(shared["latents"], ts, posi, kv)
+            neg = _dit_step(shared["latents"], ts, nega, kv) if cfg != 1.0 else pos
+            base = None
+            if kv is not None and ref_guidance != 1.0 and progress_id < window:
+                # 「不带参考」的那一路：参考帧和适配器一起撤掉，差值才是参考本身的影响。
+                adapter.enabled = False
+                base = _dit_step(shared["latents"], ts, nega if cfg != 1.0 else posi, None)
+            noise_pred = anima_ref.combine_guidance(pos, neg, base, cfg, ref_guidance, correction)
+            shared["latents"] = pipe.step(
+                pipe.scheduler, progress_id=progress_id, noise_pred=noise_pred, **shared
+            )
+    finally:
+        if adapter is not None:
+            adapter.enabled = False
+
+    pipe.load_models_to_device(["vae"])
+    latents = shared["latents"].unsqueeze(2)
+    return pipe.vae_output_to_image(pipe.vae.decode(latents, device=pipe.device).squeeze(2))
 
 
 # ---------------------------------------------------------------- 两条 GPU 入口
@@ -607,19 +794,34 @@ def generate(
     size: str = "1024x1024",
     seed: float = -1,
     n: int = 1,
+    ref_image: Any = None,
     progress: gr.Progress = gr.Progress(track_tqdm=False),
+    ref_guidance: float | None = None,
+    ref_end: float = REF_END,
+    ref_megapixels: float = REF_MEGAPIXELS,
+    ref_strength: float = REF_STRENGTH,
+    correction: str = "apg",
     **kwargs: Any,
 ) -> tuple[list, str]:
     """按提示词出图，返回 (PIL 图片列表, 计时 JSON)。
 
     Args:
-        prompt: 正面提示词。
+        prompt: 正面提示词。图生图时只写姿势、场景、构图 —— 脸和服装来自参考图。
         negative_prompt: 负面词，cfg=1 时会被忽略（无条件分支不跑）。
         steps: 采样步数。挂了涡轮 LoRA 时 8 步就够；没挂要 30 上下，8 步会糊。
         cfg: CFG，1.0 表示关掉无分类器引导。涡轮 LoRA 是在 cfg=1 下蒸馏的，别调高。
         size: 宽x高，如 "1024x1024"。
         seed: 随机种子，负数表示随机。
         n: 一次出几张，同一次 GPU 调用内串行，用来摊薄固定成本。
+        seed: 随机种子，负数表示随机。
+        n: 一次出几张，同一次 GPU 调用内串行，用来摊薄固定成本。
+        ref_image: 参考图（PIL）。给了就走图生图，没给就是文生图。
+        ref_guidance: 参考引导强度。1.0 = 参考参与但不额外跑模型；调高更像，每步多一路分支。
+            不传则按口径挑：turbo 档（cfg≤1.5 且步数<20）1.0，base 档 4.5。
+        ref_end: 引导停在第几步（比例），0.6 能省时间、画面几乎不变。
+        ref_megapixels: 参考图缩到的面积，显存紧就降到 0.5–0.7。
+        ref_strength: 适配器 LoRA 强度。
+        correction: 高引导时的颜色修正，apg / rescale / none。
     """
     t_in = time.perf_counter()
     if pipe is None:
@@ -644,6 +846,27 @@ def generate(
     except (TypeError, ValueError):
         seed_val = None
 
+    if ref_image is not None:
+        guidance = _default_ref_guidance(steps, cfg_value) if ref_guidance is None else float(ref_guidance)
+        return _generate_edit(
+            prompt=prompt,
+            negative=negative,
+            steps=steps,
+            cfg=cfg_value,
+            width=width,
+            height=height,
+            seed_val=seed_val,
+            count=count,
+            ref_image=ref_image,
+            ref_guidance=max(0.0, guidance),
+            ref_end=max(0.0, min(1.0, float(ref_end))),
+            ref_megapixels=max(0.25, min(2.0, float(ref_megapixels))),
+            ref_strength=max(0.0, float(ref_strength)),
+            correction=str(correction or "apg").strip().lower(),
+            sigma_shift=sigma_shift,
+            started=t_in,
+        )
+
     images: list[Image.Image] = []
     per_image: list[float] = []
     for i in range(count):
@@ -664,6 +887,7 @@ def generate(
         per_image.append(round((time.perf_counter() - t_one) * 1000, 1))
 
     timings = {
+        "mode": "generate",
         "worker_ms": round((time.perf_counter() - t_in) * 1000, 1),
         "per_image_ms": per_image,
         "steps": steps,
@@ -674,6 +898,85 @@ def generate(
         "lora": _BOOT.get("lora", {}).get("file") if FUSE_LORA else None,
     }
     # 返回 PIL 对象（pickle 友好）；b64 编码放在主进程做，不占 GPU 时间。
+    return images, json.dumps(timings, ensure_ascii=False)
+
+
+def _generate_edit(
+    prompt: str,
+    negative: str,
+    steps: int,
+    cfg: float,
+    width: int,
+    height: int,
+    seed_val: int | None,
+    count: int,
+    ref_image: Any,
+    ref_guidance: float,
+    ref_end: float,
+    ref_megapixels: float,
+    ref_strength: float,
+    correction: str,
+    sigma_shift: float | None,
+    started: float,
+) -> tuple[list, str]:
+    """图生图的那一半：换掉适配器强度 → 编参考图 → 逐张采样。"""
+    if ref_adapter is None:
+        raise ValueError(
+            "图生图没开：ANIMA_REF_ADAPTER 设成了 none，或者适配器加载失败，先看 /diag 的 boot.ref_adapter"
+        )
+    if correction not in ("apg", "rescale", "none"):
+        raise ValueError(f"correction 只支持 apg / rescale / none，收到 {correction!r}")
+
+    # LoRA 强度是请求级参数：只改缩放系数，权重矩阵不动，把上次的显存副本清掉即可。
+    ref_adapter.strength = ref_strength
+    ref_adapter.release()
+
+    if not isinstance(ref_image, Image.Image):
+        raise ValueError("参考图要是 PIL.Image")
+    ref_latent = anima_ref.reference_latent(pipe, ref_image, ref_megapixels)
+
+    images: list[Image.Image] = []
+    per_image: list[float] = []
+    try:
+        for i in range(count):
+            t_one = time.perf_counter()
+            image = _run_edit(
+                prompt=prompt,
+                negative=negative,
+                steps=steps,
+                cfg=cfg,
+                width=width,
+                height=height,
+                seed=None if seed_val is None else seed_val + i,
+                ref_latent=ref_latent,
+                ref_guidance=ref_guidance,
+                ref_end=ref_end,
+                correction=correction,
+                sigma_shift=sigma_shift,
+            )
+            images.append(image)
+            per_image.append(round((time.perf_counter() - t_one) * 1000, 1))
+    finally:
+        # 参考 K/V 约 1GB / 1MP，出完就放，别占着显存等下次（下次还会重算）。
+        ref_adapter.release()
+
+    timings = {
+        "mode": "edit",
+        "worker_ms": round((time.perf_counter() - started) * 1000, 1),
+        "per_image_ms": per_image,
+        "steps": steps,
+        "cfg": cfg,
+        "size": f"{width}x{height}",
+        "n": count,
+        "ref_guidance": ref_guidance,
+        "ref_end": ref_end,
+        "ref_megapixels": ref_megapixels,
+        "ref_strength": ref_strength,
+        "correction": correction,
+        "ref_adapter": _BOOT.get("ref_adapter", {}).get("file") if not REF_OFF else None,
+        "diffusion": Path(_ASSETS["diffusion"]).name if _ASSETS.get("diffusion") else None,
+        "lora": _BOOT.get("lora", {}).get("file") if FUSE_LORA else None,
+    }
     return images, json.dumps(timings, ensure_ascii=False)
 
 
@@ -738,6 +1041,24 @@ def diag(request: Request) -> dict[str, Any]:
                 )
                 for name, preset in QUALITY_PRESETS.items()
             },
+            # 图生图档位：多一次参考编码，多出来的那份预算看这里
+            "edit_quality_duration": {
+                name: _estimate_duration(
+                    steps=preset["steps"], cfg=preset["cfg"], size="1024x1024", ref_image=True
+                )
+                for name, preset in QUALITY_PRESETS.items()
+            },
+        },
+        "image_to_image": {
+            "enabled": not REF_OFF and ref_adapter is not None,
+            "file": REF_ADAPTER_FILE if not REF_OFF else None,
+            "repo": REF_ADAPTER_REPO if not REF_OFF else None,
+            "strength": ref_adapter.strength if ref_adapter is not None else None,
+            # 请求没传 ref_guidance 时按口径挑的那两个值：turbo 1.0 / base 4.5
+            "guidance": {"turbo": REF_GUIDANCE, "base": REF_GUIDANCE_BASE},
+            "end": REF_END,
+            "megapixels": REF_MEGAPIXELS,
+            "installed": _BOOT.get("ref_adapter"),
         },
         "load_model": LOAD_MODEL,
         "boot": _BOOT,
@@ -827,6 +1148,144 @@ async def images_generations(request: Request) -> JSONResponse:
     )
 
 
+def _form_text(form: Any, key: str) -> str | None:
+    """multipart 的字段都是字符串；没传返回 None（和「传了空串」区分开）。"""
+    if key not in form:
+        return None
+    value = form.get(key)
+    if getattr(value, "filename", None):  # 文件字段
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _form_number(form: Any, key: str, cast: Any) -> Any:
+    text = _form_text(form, key)
+    if text is None:
+        return None
+    try:
+        return cast(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{key} 要是数字，收到 {text!r}") from exc
+
+
+def _edit_size(form: Any) -> str | None:
+    size = _form_text(form, "size")
+    if size:
+        return size
+    width, height = _form_text(form, "width"), _form_text(form, "height")
+    return f"{width}x{height}" if width and height else None
+
+
+@app.post("/v1/images/edits")
+async def images_edits(request: Request) -> JSONResponse:
+    """图生图：multipart，`image` 是参考图，其余字段和 /v1/images/generations 一样。
+
+    参考图给「画谁、怎么画」（脸 / 发型 / 服装 / 画风），prompt 只管姿势、场景、构图。
+    它不是像素级图生图：参考图的构图和姿势不会被保留，换装换动作要靠 prompt 写。
+    """
+    t0 = time.perf_counter()
+    denied = _check_key(request)
+    if denied is not None:
+        return denied
+    if REF_OFF or ref_adapter is None:
+        return _error(
+            "图生图没开：这个 Space 没加载参考适配器（ANIMA_REF_ADAPTER=none 或加载失败），"
+            "先看 /diag 的 boot.ref_adapter",
+            status=501,
+        )
+
+    try:
+        form = await request.form()
+    except Exception:
+        return _error("请求体不是 multipart/form-data", status=400)
+
+    upload = form.get("image")
+    if upload is None or not getattr(upload, "filename", None):
+        return _error("图生图要 multipart，参考图字段名 image", status=400)
+    try:
+        image = Image.open(io.BytesIO(await upload.read()))
+        image = ImageOps.exif_transpose(image).convert("RGB")
+        # 参考图只用来提特征，长边 2048 足够；再大只是上传和编码更慢
+        image.thumbnail((2048, 2048))
+    except Exception:
+        return _error("参考图读不出来，换一张 PNG / JPEG", status=400)
+
+    prompt = _form_text(form, "prompt") or ""
+    if not prompt:
+        return _error("prompt 不能为空", status=400)
+
+    body: dict[str, Any] = {"prompt": prompt, "ref_image": image}
+    # 可选字段：没传就交给 generate 的默认值，传了就原样覆盖（和文生图接口同一套口径）。
+    optional = _form_text(form, "negative_prompt")
+    if optional:
+        body["negative_prompt"] = optional
+    size = _edit_size(form)
+    if size:
+        body["size"] = size
+    try:
+        for key, cast, target in (
+            ("steps", int, "steps"),
+            ("cfg", float, "cfg"),
+            ("seed", int, "seed"),
+            ("n", int, "n"),
+            ("ref_guidance", float, "ref_guidance"),
+            ("ref_end", float, "ref_end"),
+            ("ref_megapixels", float, "ref_megapixels"),
+            ("strength", float, "ref_strength"),
+        ):
+            value = _form_number(form, key, cast)
+            if value is not None:
+                body[target] = value
+    except ValueError as exc:
+        return _error(str(exc), status=400)
+    correction = _form_text(form, "correction")
+    if correction:
+        body["correction"] = correction
+
+    quality = (_form_text(form, "quality") or "").lower()
+    if quality:
+        preset = QUALITY_PRESETS.get(quality)
+        if preset is None:
+            return _error(
+                f"quality 只支持 {' / '.join(QUALITY_PRESETS)}，收到 {quality!r}",
+                status=400,
+            )
+        body.setdefault("steps", preset["steps"])
+        body.setdefault("cfg", preset["cfg"])
+
+    try:
+        requested = _estimate_duration(**body)
+    except Exception:
+        requested = GPU_DURATION
+
+    try:
+        images, timings_json = generate(**body)
+    except Exception as exc:
+        detail = getattr(exc, "detail", None)
+        message = detail.get("message") if isinstance(detail, dict) else None
+        traceback.print_exc()
+        return _error(
+            message or f"{type(exc).__name__}: {exc}",
+            status=429 if detail else 500,
+            requested_duration=requested,
+            stage="schedule_or_worker",
+        )
+
+    timings = json.loads(timings_json)
+    timings["outside_ms"] = round((time.perf_counter() - t0) * 1000 - timings["worker_ms"], 1)
+    timings["requested_duration"] = requested
+    return JSONResponse(
+        {
+            "created": int(time.time()),
+            "model": MODEL_ID,
+            "ref_guidance": timings.get("ref_guidance"),
+            "data": [{"b64_json": _encode(img)} for img in images],
+            "timings": timings,
+        }
+    )
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     return {
@@ -835,6 +1294,12 @@ def health() -> dict[str, Any]:
         "diffusion_file": DIFFUSION_FILE,
         "turbo_builtin": TURBO_BUILTIN,
         "turbo_lora": LORA_FILE if FUSE_LORA else None,
+        "modes": ["generate", "edit"] if (not REF_OFF and ref_adapter is not None) else ["generate"],
+        "ref_adapter": {
+            "enabled": not REF_OFF,
+            "ready": ref_adapter is not None,
+            "file": REF_ADAPTER_FILE if not REF_OFF else None,
+        },
         "load_error": _BOOT.get("load_error"),
     }
 
@@ -894,13 +1359,22 @@ def _ui_sizes() -> list[str]:
 
 
 def _ui_header() -> str:
+    ref_line = (
+        f"**图生图** 参考适配器 `{REF_ADAPTER_FILE}`（`ref_guidance` 默认 {REF_GUIDANCE}，base 档 {REF_GUIDANCE_BASE}）"
+        if not REF_OFF
+        else "**图生图** 未启用（`ANIMA_REF_ADAPTER=none`）"
+    )
     return (
         f"### {_ui_model_name()}\n"
         f"**底模** `{MODEL_ID}` → `{DIFFUSION_FILE}`\n\n"
         f"**涡轮** {_ui_turbo_line()}　**默认** {DEFAULT_STEPS} 步 / cfg {DEFAULT_CFG}\n\n"
         f"**档位** {_ui_tier_line()}（接口里用 `quality` 指定）\n\n"
         f"**尺寸** 256–{MAX_SIDE}，对齐 16 的倍数　**单次最多** {MAX_BATCH} 张\n\n"
-        "同一套权重，`/v1/images/generations` 给 RP-Studio 用，这个界面只做手动验证。\n\n"
+        f"{ref_line}\n\n"
+        "同一套权重，`/v1/images/generations` 与 `/v1/images/edits` 给 RP-Studio 用，"
+        "这个界面只做手动验证。\n\n"
+        "**参考图**那边传一张就会被走图生图：它只提供「画谁、怎么画」，"
+        "姿势和构图仍由提示词决定。\n\n"
         "`计时` 里的 **worker_ms** 是进 GPU 之后真正干活的时间；"
         "请求总耗时减去它，剩下的就是排队 + 权重搬进显存的固定成本。"
     )
@@ -931,6 +1405,12 @@ with gr.Blocks(title=f"{_ui_model_name()} · ZeroGPU") as demo:
                 )
                 seed_in = gr.Number(value=-1, precision=0, label="种子（-1 随机）")
                 count_in = gr.Slider(1, MAX_BATCH, value=1, step=1, label="张数")
+            ref_in = gr.Image(
+                label="参考图（留着就是文生图）",
+                type="pil",
+                height=220,
+                visible=not REF_OFF,
+            )
             run_btn = gr.Button("生成", variant="primary")
         with gr.Column(scale=4):
             gallery = gr.Gallery(label="结果", columns=2, height=460)
@@ -938,7 +1418,7 @@ with gr.Blocks(title=f"{_ui_model_name()} · ZeroGPU") as demo:
 
     run_btn.click(
         generate,
-        inputs=[prompt_in, negative_in, steps_in, cfg_in, size_in, seed_in, count_in],
+        inputs=[prompt_in, negative_in, steps_in, cfg_in, size_in, seed_in, count_in, ref_in],
         outputs=[gallery, timing_box],
         api_name="generate",
     )

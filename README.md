@@ -4,7 +4,7 @@
 
 **它是什么** — React 19 + TypeScript + Vite 单页应用。PGlite（编译成 WASM 的 Postgres）把空间、角色、会话、消息、模型配置全部存进浏览器 IndexedDB：没有后端、没有账号、也没有服务端数据库；模型请求由浏览器直接发往任意 OpenAI 兼容网关。整站是纯静态资源，可部署到 Cloudflare Workers / Pages / Vercel / Netlify。
 
-**它特别在哪** — 把「一次对话请求」拆成一条可观察、可编排的流水线：上下文块决定送什么 → 前置脚本可改写消息栈 → 工作流决定怎么调模型 → 结果带着执行日志落库。每个中间环节都能在界面上预览或试运行，而不是埋在一次 `fetch` 里。编排属于空间：所有角色共用同一份流水线，只有「角色档案」那一段按角色、按会话取文字——它从你写的角色设定起步，每 N 轮由后台整理出一版新的原文，回头再看旧消息时用的仍是当时那一版。生图接在链路末尾——角色回复可以顺带一句绘图提示词，应用把它从气泡里摘走，按可排序的提示词块拼成 prompt，拿这个角色从空间底图库里选中的那张重画这一幕；聊到哪儿，画面就换到哪儿。
+**它特别在哪** — 把「一次对话请求」拆成一条可观察、可编排的流水线：上下文块决定送什么 → 前置脚本可改写消息栈 → 工作流决定怎么调模型 → 结果带着执行日志落库。每个中间环节都能在界面上预览或试运行，而不是埋在一次 `fetch` 里。编排属于空间：所有角色共用同一份流水线，只有「角色档案」那一段按角色、按会话取文字——它从你写的角色设定起步，每 N 轮由后台整理出一版新的原文，回头再看旧消息时用的仍是当时那一版。生图接在链路末尾——角色回复可以顺带一句绘图提示词，应用把它从气泡里摘走，按可排序的提示词块拼成 prompt 去画这一幕——默认文生图，切到实验性的图生图时才会带上角色从空间底图库里选中的那张面部大图；聊到哪儿，画面就换到哪儿。
 
 **数据边界** — API Key 明文存在本地 IndexedDB；跨域调用依赖服务商的 CORS；PGlite 的 WASM 首次加载约 3 MB（gzip 后），之后由浏览器缓存。请勿在公用电脑上使用生产密钥。
 
@@ -60,13 +60,13 @@ pnpm deploy     # vite build && wrangler deploy（先 wrangler login）
 一次「发送」的完整链路（`src/lib/store.ts` 的 `regenerate` 是唯一入口）：
 
 1. 定位目标消息，按 user / assistant 两种情形回溯 `input` 并 `truncateAfter` 截断后续消息；
-2. `assembleContext()` 按空间的有序上下文块产出 `ChatMessage[]`，附带 trace 与 token 估算——块是空间的，但 `kind: "system"` 读空间的共享提示词、`kind: "character"` 读当前会话该注入的那一版角色档案（`profiles`，没有就用角色设定原文）；图生图开着时，`kind: "image"` 的 system 预设（要求回复末尾返回生图 JSON）一并进入消息栈；
+2. `assembleContext()` 按空间的有序上下文块产出 `ChatMessage[]`，附带 trace 与 token 估算——块是空间的，但 `kind: "system"` 读空间的共享提示词、`kind: "character"` 读当前会话该注入的那一版角色档案（`profiles`，没有就用角色设定原文）；「实时绘制场景」开着时，`kind: "image"` 的 system 预设（要求回复开头返回生图 JSON）一并进入消息栈；
 3. 空间若配置了前置脚本，`runScript()` 可返回新消息栈覆盖装配结果；
 4. `resolveModelConfig()` 取设置里「当前」那条模型档案（全局只有一份生效配置，空间与角色都不单独绑定模型）；
 5. 分流：`chatCompletion()` 直接请求，或 `runWorkflow()` 走 DFS 节点编排；`onDelta` 只写内存里的 `stream.buffer`；
 6. `finish()` 在结束 / 中止 / 出错时**一次性**追加消息落库，状态为 `done` / `stopped` / `error`；中止与报错也保留已生成的部分；
 7. 流式期间消息列表渲染一条 `streaming-virtual` 虚拟消息，不写库；
-8. `finish()` 落库前用 `extractImagePrompt()` 把正文里的生图 JSON 摘掉：**入库的就是摘干净的台词**，JSON 只进 `meta.imagePrompt`；图生图开关打开且摘到提示词时，**不 await** 地触发 `generateImage()`，按当前气泡分组、用当前角色选中的底图作参考画图。
+8. `finish()` 落库前用 `extractImagePrompt()` 把正文里的生图 JSON 摘掉：**入库的就是摘干净的台词**，JSON 只进 `meta.imagePrompt`；「实时绘制场景」打开且摘到提示词时，**不 await** 地触发 `generateImage()`，按当前气泡分组、用当前角色选中的底图作参考画图。
 
 **启动时序** — `src/main.tsx` 的 `initDb()` 是「即发即忘」并行启动，React 随后立即挂载；`App.tsx` 用 `ready` / `initError` 两个分支显示启动态与失败态。`initDb()` 通过 `readyPromise` 单例去重，被 `main.tsx` 与 `store.init()` 调用两次也不会重复建表。
 
@@ -140,7 +140,7 @@ pnpm deploy     # vite build && wrangler deploy（先 wrangler login）
 
 - **左栏是一棵二级树。** 空间是一级行，左侧箭头 + 点行都能折叠 / 展开（可同时展开多个，换空间时自动摊开新的那个），展开是 `AnimatePresence` 的高度 + 透明度过渡，`prefers-reduced-motion` 下退化成淡入。角色缩进列在下面（竖线引导线 + 15px 头像），每行自带铅笔，直接编辑那个角色——不是当前角色时先切过去再开抽屉；空间行悬停浮出「空间设置 / 删除」，展开区末尾是「新建角色」。搜索按空间名 / 角色名 / 设定命中，命中的空间强制摊开、箭头隐藏。再往下是该角色的会话列表，新建会话的默认标题是创建时间（`2026-11-14 20:09`），之后不会被首条消息改名。
 - **左栏按断点挂载，不靠 CSS 藏。** 桌面端 `Sidebar` 常驻左侧、不可收纳；窄屏 `LeftDrawer` 是遮罩式抽屉，断点 1024（`lib/hooks/use-wide-layout.ts`），App 二选一挂载。两份都渲染会同时订阅 store，而且抽屉开着拖宽会把 `drawer` 卡在 `"left"`，背景光斑一直 frozen。
-- **三个抽屉互斥，草稿本地化。** 模型档案与空间都是本地草稿，点保存才落库——新增档案取消后不留空条目；档案行用 `ui/Modal` 弹窗编辑（portal 到 body，Esc 在捕获阶段阻断，避免连带关掉下层抽屉）；测试连接沿用档案自己的 endpoint / key / 参数，只把 `max_tokens` 压到 24；抽屉里只读「使用中」，切换在输入条上。**空间抽屉**六页：基础（名字 / 角色档案整理间隔 / 共享系统提示词 / 底图库）/ 角色 / 上下文（编排 + 自动整理的开关与合并指令）/ 工作流 / 脚本 / 快捷语；点「编辑角色」前先 `await save()`，否则没保存的改动会跟着切换丢掉。**角色抽屉**只放「这个人是谁」：头像（就是这个角色的底图，2:3 圆角矩形，没底图才退回 emoji）、名字、角色设定、从空间底图库里挑一张、初始消息、删除（同空间只剩一个角色时禁用）。左栏删除空间会连带整层的角色、会话与消息，先 `window.confirm` 再动手。
+- **三个抽屉互斥，草稿本地化。** 模型档案与空间都是本地草稿，点保存才落库——新增档案取消后不留空条目；档案行用 `ui/Modal` 弹窗编辑（portal 到 body，Esc 在捕获阶段阻断，避免连带关掉下层抽屉）；测试连接沿用档案自己的 endpoint / key / 参数，只把 `max_tokens` 压到 24；抽屉里只读「使用中」，切换在输入条上。**空间抽屉**六页：基础（名字 / 角色档案整理间隔 / 共享系统提示词 / 底图库）/ 角色 / 上下文（编排 + 自动整理的开关与合并指令）/ 工作流 / 脚本 / 快捷语；点「编辑角色」前先 `await save()`，否则没保存的改动会跟着切换丢掉。**角色抽屉**只放「这个人是谁」：头像（就是这个角色的底图，1:1 圆角矩形，没底图才退回 emoji）、名字、角色设定、从空间底图库里挑一张、初始消息、删除（同空间只剩一个角色时禁用）。左栏删除空间会连带整层的角色、会话与消息，先 `window.confirm` 再动手。
 - **消息区。** 空态（还没消息）是头像 + 名字 + 角色档案 + 快捷语；**有消息后档案不消失**，压成列表顶部一张可收起的卡片，跟着消息一起滚走。操作条有复制 / 编辑 / 重新生成 / 删除；开场白消息屏蔽「重新生成」但保留复制删除；用户消息编辑保存后**重跑模型**，角色回复的编辑只改落库正文、不重跑模型，且同步改写 `meta.variants` 里当前那一版的快照，否则切走再切回来会被旧快照盖掉；输入全程做 IME 保护。
 - **输入条。** 回车行为受 `settings.enterToSend` 控制；卡片投影走 `shadow-float-soft`（比抽屉 / 弹窗的 `shadow-float` 更贴边、更浅），焦点态用 `shadow-focus-soft`；快捷语点一下补进输入框并保持焦点。
 - **多版本。** 重新生成留下的历史版本由 `meta.variants` 承载，正文下方 `‹ 2 / 3 ›` 切换，只有一版时整行不出现。
@@ -193,7 +193,7 @@ RP-Studio/
 ├─ docs/                        # 界面截图
 ├─ notebooks/
 │  ├─ anima_comfyui_api.ipynb   # 文生图自建后端：Anima + Turbo LoRA + FastAPI
-│  └─ hf_space_anima/           # 同一后端的 ZeroGPU Space（DiffSynth + gradio）
+│  └─ hf_space_anima/           # 同一后端的 ZeroGPU Space（DiffSynth + gradio），含图生图
 └─ src/
    ├─ main.tsx                  # 入口：并行启动 DB + 挂载 App
    ├─ App.tsx                   # 背景层 + 左栏/内容列两栏铺满 + 抽屉编排 + 主题监听
@@ -249,7 +249,7 @@ RP-Studio/
 spaces(                            -- 一个空间 = 一个舞台：世界设定与整套流水线都挂在这里
   id uuid pk, name text, avatar text,
   system_prompt text,              -- 共享系统提示词，由编排里的「空间系统提示」块注入
-  image_seeds jsonb,               -- 底图库 ["正面全身照", …]（data URL / 外链），可囤多张
+  image_seeds jsonb,               -- 底图库 ["角色面部大图", …]（data URL / 外链），可囤多张
   context_blocks jsonb, quick_phrases jsonb,
   workflow jsonb, script text,
   profile jsonb,                   -- 角色档案的自动整理配置 { enabled, every, instruction }
@@ -308,7 +308,7 @@ schema_meta(id int pk, version int)
 - **版本号不等于结构**：IndexedDB 上的 PGlite 会在「提交途中页面被重载」「两个标签同时初始化同一个 `idb://`」时留下 `schema_meta` 已进位、表却没建出来的库，而迁移只按版本号决定跑不跑。所以 `initDb()` 在迁移之后用 `to_regclass('public.profiles')` + `information_schema.columns` 查一遍真实结构，缺就补 `PROFILE_DDL`。加新表 / 新列时把 DDL 抽成常量、挂进这个兜底，别只写进迁移。
 - **ID**：浏览器 `crypto.randomUUID()` 生成，不依赖 Postgres 扩展；`uid(prefix)` 只是加前缀的语法糖，进 DB 的 uuid 列用裸 `uid()`。
 - **空间与角色**：空间拥有「世界设定 + 流水线」（系统提示词、编排、工作流、脚本、快捷语、底图库、档案整理配置），角色只拥有「这个人是谁」（名字、头像、开场白、角色设定、选中哪张底图）。所以改一次世界设定，空间下所有角色一起生效；改角色设定，只有那一个角色变。
-  - 头像不是单独上传的图：它就是**角色选中的那张底图**，到处按 2:3 圆角矩形裁——左栏角色行、顶栏、消息头、会话空态、空间的角色列表共用 `CharacterAvatar`，没底图或图挂了才退回 emoji。
+  - 头像不是单独上传的图：它就是**角色选中的那张底图**，到处按 1:1 圆角矩形裁——左栏角色行、顶栏、消息头、会话空态、空间的角色列表共用 `CharacterAvatar`，没底图或图挂了才退回 emoji。
   - **角色设定就是档案的第 0 版**：`characters.system_prompt` 既是注入上下文的那段原文（还没整理过时），也在会话首页原文展示（`{{char}}` / `{{user}}` 按当前名字插值）。整理过的会话用 `profiles` 里最新一版接替它，原文一直留在角色上——用户手写的人设与后续演化是同一条链路，不是两份会互相打架的设定。聊天页顶部那张卡片跟着会话显示当前注入的是「第 N 轮版」还是「角色设定」。
   - **空间至少保留一个角色**：没有角色就没有会话可聊，删到最后一个时界面会拦住。
 - **初始消息**：角色的 `greeting` 在**新建会话**时插值后作为一条 `assistant` 消息写入（`meta.greeting = true`，界面显示「开场」），因此它天然进入历史、能被历史块取到，也能像普通消息一样复制 / 删除。留空则新会话显示角色介绍空态，已存在的会话不会被补写；换角色 = 换一整套会话。
@@ -335,7 +335,7 @@ type ContextBlock =
 ```
 
 - **角色档案块**：`kind: "character"` 是一个没有 `content` 的空壳块——文字不在块里，在会话的档案表里。**默认位置在「用户回复」之前**（`system → image → history → character → user`）：档案是「此刻这个人是什么状态」，离当前这句话越近越有效，也让用户回复永远是最后一条。它是 `system` 角色，落在历史之后；遇到只接受「system 必须在开头」的中转，把它拖回系统提示后面即可。位置可拖，也可以整个删掉（读的时候**不会偷偷补回去**，只在新空间 / 迁移时生成）。装配时若这个块在、而角色既没有档案也没有设定，会记一条「当前角色既没有档案也没有设定」的空 trace，不产出空消息。生成 / 触发 / 回溯规则见 4.4。
-- **生图 JSON 预设**：`kind: "image"` 是一条可编辑的 system 指令，只在顶栏图生图开关打开时进入上下文；关掉时空间设置里不显示、装配时记「图生图未开启」。打开开关会给还没有这条预设的空间补一份（`ensureImageDirectiveBlock`），导入的备份也走同一条路；装配时若开关开着但空间仍缺这个块，会兜底注入默认预设。
+- **生图 JSON 预设**：`kind: "image"` 是一条可编辑的 system 指令，只在顶栏「实时绘制场景」打开时进入上下文；关掉时空间设置里不显示、装配时记「实时绘制场景未开启」。打开开关会给还没有这条预设的空间补一份（`ensureImageDirectiveBlock`），导入的备份也走同一条路；装配时若开关开着但空间仍缺这个块，会兜底注入默认预设。
 - **负数下标**：`from = -5, to = -1` 取倒数第 5 条到倒数第 1 条；`0 → -1` 取全部。越界自动裁剪到 `[0, n-1]`，正数按 0 基绝对下标处理，`from > to` 自动交换。
 - **装配顺序**：逐块产出消息 → 任意相邻同 `role`（system / user / assistant）用 `\n\n` 连成一条（兼容要求严格交替的接口）→ 没有启用的 `user` 块时自动在末尾补当前输入。
 - **变量**：`interpolate()` 支持 `{{char}}` `{{user}}` `{{input}}` `{{time}}` `{{history}}`。注意 **system 块只注入 `char` / `user`**，在系统提示里写 `{{input}}` 会得到空串；`{{input}}` 与 `{{history}}` 实际用于自定义块与工作流模板。
@@ -393,10 +393,10 @@ return { text: "已注入提示", messages: ctx.messages };
 
 ### 4.7 生图
 
-**约定**：图生图开关打开时，空间的上下文块里会有一条可编辑的 system 预设（`kind: "image"`），要求聊天模型在正文后返回一段 JSON，其中带一个绘图提示词键。默认文案来自 `src/data/image-preset.json`，可直接在空间设置的「上下文」页里改。
+**约定**：「实时绘制场景」打开时，空间的上下文块里会有一条可编辑的 system 预设（`kind: "image"`），要求聊天模型在正文后返回一段 JSON，其中带一个绘图提示词键。默认文案来自 `src/data/image-preset.json`，可直接在空间设置的「上下文」页里改。
 
 ```json
-{ "生图提示词": "雨夜，湿漉漉的青石街道，霓虹映在水面，女孩收起黑伞回头，半身，逆光" }
+{ "image prompts": "雨夜，湿漉漉的青石街道，霓虹映在水面，女孩收起黑伞回头，半身，逆光" }
 ```
 
 - **摘取**：`extractImagePrompt()` 认围栏块（` ```json `）和裸对象两种写法，键名匹配放宽到「含生图 / 绘图 / 画面 / 图像 / 出图 + 提示词 / 描述」以及 `image*prompt`，`prompt` 只在对象里不超过 3 个键时才认。**不含绘图键的普通 JSON 代码块原样保留**。
@@ -412,24 +412,23 @@ return { text: "已注入提示", messages: ctx.messages };
 
   块之间用换行连接；全部禁用 / 为空时退回模型给的原文，绝不发空 prompt。角色外形不单独成块——需要角色名用 `{{char}}`，需要固定外观就写进硬编码块。
 - **预设**：`src/data/image-preset.json` 存默认的「生图 JSON 指令」「默认编排」「预览样例句」（开发服务器热更新，线上要重新构建）。`src/lib/image-presets.ts` 只负责读取与兜底：`prompt` 块缺失自动补回，字段写坏退回内置文案并在控制台警告。这份是**默认值**——已存在的空间 / 设置存的是各自的副本，新建空间或给旧数据补块时才取它。
-- **请求**：生图档案 = `endpoint` + `apiKey` + `params`(JSON) + `mode`。`mode: "edit"`（默认）走 multipart，底图是文件、`prompt` 是拼装结果，其余参数逐字段进表单；底图固定单张、字段名 `image`（所有网关都认），**不手写 Content-Type**。`mode: "generate"` 整体 JSON 打 `/v1/images/generations`，给只支持文生图的网关或自建后端用（见 4.8）。返回形状兼容 `data[].b64_json / url`、`images[]`、裸 `url`。比例固定 **1:1 方图**，默认 `size: 1024x1024`，非 1:1 的旧尺寸在规范化时降级到它。
+- **请求**：生图档案 = `endpoint` + `apiKey` + `params`(JSON) + `mode`。`mode: "generate"`（默认）整体 JSON 打 `/v1/images/generations`；`mode: "edit"` 走 multipart，底图是文件、`prompt` 是拼装结果，其余参数逐字段进表单——底图固定单张、字段名 `image`（所有网关都认），**不手写 Content-Type**。`params` 里的 `model` 可选：自建后端留空就用默认底模，商业接口要求时再填。列表里的「文生图 / 图生图」后缀按 endpoint 路径判定（`/images/generations`、`/images/edits`，认不出才退回 `mode`）；切换请求方式只换这段尾巴，主机与版本号不动。返回形状兼容 `data[].b64_json / url`、`images[]`、裸 `url`。比例固定 **1:1 方图**，默认 `size: 1024x1024`，非 1:1 的旧尺寸在规范化时降级到它。
 - **裁切压缩**：接口返回的图不管什么比例，落库前都按 1:1 居中 cover 裁切（短边铺满、长边居中截掉），再压成 1024×1024 WebP 0.86；超过体积上限再降一档到 768×768 / 0.72。空间底图走另一条链路：**不裁切**，只按长边 1280 等比缩小压成 WebP——参考图是给模型看人长什么样的，裁掉两侧可能正好裁掉发型、肩线或手里的道具。抓不到图（CORS / 外链）时退回原链接。
-- **底图固定**：所有图都以当前角色选中的那张（`character.active_seed`）为参考，画面差异只来自提示词；重新生图的多个版本因此天然处在同一起点。没选底图又开了图生图会直接提示去上传，不会退化成文生图。
-  - 只留一张正面 3/4 视角的原因：给多角度参考（三视图）时模型会在几个朝向之间折中，脸和身材反而更容易跑偏；正面全身、双手双脚完整入画最稳。
+- **底图固定**：图生图会把当前角色选中的那张（`character.active_seed`）作为参考，画面差异只来自提示词；重新生图的多个版本因此天然处在同一起点。没选底图又切成图生图会直接提示去上传，不会悄悄退化成文生图。
+  - 只建议传**一张角色面部大图**：给多角度参考（三视图）时模型会在几个朝向之间折中，脸和身材反而更容易跑偏；`image_seeds` 只认第一张非空。
   - 视角本身不写进预设：预设里写死构图会顶掉用户自己编排里的镜头要求（想要全身却一直被拉成 3/4）。预设只交代「用哪张底图」，括号里的视图描述由 `LEGACY_VIEW_TEXTS` 一并清掉。
   - 底图建议洗成西装、古风汉服这类「模型没有服装约束时的默认设定」，具体选哪种跟接入的模型和角色时代有关；底图本身带着长期要保留的那身衣服时，后续换装换动作最稳。
-  - 入口分两层：**空间设置 → 基础**传底图（可多选，每张都进 `space.image_seeds`），**角色抽屉**里点缩略图挑一张，写进 `character.active_seed`；新建角色默认落在空间底图库的第一张上。`image_seeds` 只有一个值时同样当第一张处理。
+  - 入口分两层：**空间设置 → 基础**传底图（可多选，每张都进 `space.image_seeds`），缩略图按 1:1 裁切；**角色抽屉**里点缩略图挑一张，写进 `character.active_seed`；新建角色默认落在空间底图库的第一张上。
 - **调度**：`generateImage()` 按「气泡 → 多版本」二维写 `images` 表，重新生图只追加不覆盖；绘图慢于聊天，撞上正在画时排队（单槽 FIFO，上限 4），换会话清空队列——那些任务绑的是上一个会话的气泡。`imageRun` 与 `stream` 分离，画图时聊天照常能发。
 - **悬浮画面**：`ImageStage.tsx` 是可拖拽 / 可缩放的 1:1 方图，默认宽度 = 聊天正文列宽 × 50%（量 `MessageList` 里 `data-chat-thread` 那个 `max-w-[760px]` 的实测宽度，不是整个内容区——桌面上内容区还要先扣掉 304 宽的左栏）；拖动与缩放只改内存，松手才 `setImageWidget(persist)`；右上角「重新生图 / 全部画面」与底部版本翻页平时淡出，hover / 聚焦淡入；`z-30` 压在抽屉（`z-40/50`）之下。`ImageGallery` 按气泡分组列出全部版本，可点选 / 删除。
 
 ### 4.8 绘图后端怎么选
 
-两条路按「要不要保住同一张脸」分：
+**优先文生图，用项目自带的自建后端。** `notebooks/anima_comfyui_api.ipynb` 一套跑完就有 `/v1/images/generations`：装 ComfyUI → 按清单下载底模 / 文本编码器 / VAE / Turbo LoRA（可加自己的）→ 起 ComfyUI → FastAPI 包一层并补 CORS。它不依赖任何闭源商业接口，画风、底模和提示词口径都在自己手里，改底模只改一处。租一台 8G 显存的云 GPU 就够，`fast` 档单张 1024 方图 1–3 秒出（第一张 20–60 秒，权重进显存）。档案里 `mode: "generate"`，endpoint 填 `http://127.0.0.1:8000/v1/images/generations` 或映射出来的 https 地址，Key 留空。
 
-- **图生图 → 直接买收费 API。** 换装、换动作、保持角色长相都靠底图，服务商的通用模型在这件事上比自己搭的更稳；按张计费，也不用盯显存。档案里 `mode: "edit"`，endpoint 指向服务商的 `/v1/images/edits`，Key 与 `params` 按它的文档填。能不能直连看服务商发不发 CORS 头；不发才需要在本机起转发进程补头（跨站请求带不上会话 cookie，必要时用扩展网络栈代请求）。
-- **文生图 → 自建 Anima 后端。** 没有底图约束，画面本来就跳，这时省钱比保脸重要。租一台 8G 显存的云 GPU 就够，`fast` 档单张 1024 方图 1–3 秒出（第一张要 20–60 秒，权重进显存）。`notebooks/anima_comfyui_api.ipynb` 把这条路打包好了：装 ComfyUI → 按清单下载底模 / 文本编码器 / VAE / Turbo LoRA（可加自己的）→ 起 ComfyUI → 用 FastAPI 包成 `/v1/images/generations` 并补 CORS → 自测出图。
+**图生图是实验性功能，只建议拿角色的面部大图当底图**（换装、换动作这类需求交给文生图的提示词）。`mode: "edit"`，multipart 打 `/v1/images/edits`，走 notebook 里那条 **Anima Ref Adapter**：脸、发型、服装和画风来自底图，姿势与构图仍由 prompt 决定，**不是像素级图生图**。适配器 183M 放 `models/loras`，节点装进 `custom_nodes`、装完要重启 ComfyUI；第 1 节 `ENABLE_REF_ADAPTER` 关掉就退回纯文生图。`ref_guidance` 在 turbo 档默认 1.0（不多跑一遍模型），base 档 4.5。ZeroGPU 版没有 ComfyUI，同一个适配器被移植到 DiffSynth 的 DiT 上跑（`notebooks/hf_space_anima/anima_ref.py`），参数名和默认值一致，开关换成环境变量 `ANIMA_REF_ADAPTER=none`。商业接口也能按同样的 multipart 形状接，但闭源模型不认识 Anima 的口径，效果和提示词都得重新调，不建议作为首选。
 
-Anima 的权重分成三件：底模（DiT）+ Qwen3-0.6B 文本编码器 + Qwen Image VAE，分开加载，底模里没有 CLIP 和 VAE。节点图固定 `UNETLoader → LoraLoaderModelOnly → KSampler`，不加 `ModelSamplingAuraFlow` / shift。
+Anima 的权重分成三件：底模（DiT）+ Qwen3-0.6B 文本编码器 + Qwen Image VAE，分开加载，底模里没有 CLIP 和 VAE。文生图节点图固定 `UNETLoader → LoraLoaderModelOnly → KSampler`，不加 `ModelSamplingAuraFlow` / shift；图生图在这条链后面多挂一个 `AnimaRefAdapter`（LoRA 链 → 适配器 → KSampler）。
 
 **三档采样**（`quality`）：采样器固定 `euler` + `simple`，加速 LoRA 强度 1.0。
 
@@ -472,7 +471,7 @@ Anima 的权重分成三件：底模（DiT）+ Qwen3-0.6B 文本编码器 + Qwen
 
 **接入注意**：浏览器在 https 页面里请求 http 会被当混合内容拦掉，映射出来的地址必须是 https（RunPod / Vast.ai 的端口代理、`cloudflared tunnel`、AutoDL 自定义服务都给 https）。公网暴露时给 notebook 设 `API_KEY`，RP-Studio 档案里填同一个值；不设也能用，只是谁拿到地址都能画。
 
-notebook 只依赖 ComfyUI 自带的 HTTP 接口（`/prompt` 提交、`/history` 轮询、`/view` 取图），不装自定义节点；换底模 / LoRA 改 notebook 第 2 节的 `CUSTOM_*`，请求参数里也能按次覆盖。同一份后端的 ZeroGPU 托管版在 `notebooks/hf_space_anima/`，接口形状一致，档案换个 endpoint 就切过去。
+notebook 只依赖 ComfyUI 自带的 HTTP 接口（`/prompt` 提交、`/history` 轮询、`/view` 取图）；图生图那一路额外装一个 Ref Adapter 自定义节点（第 3 节），文生图不需要。换底模 / LoRA 改 notebook 第 2 节的 `CUSTOM_*`，请求参数里也能按次覆盖。同一份后端的 ZeroGPU 托管版在 `notebooks/hf_space_anima/`：用 DiffSynth 直接吃同一批单文件权重，两个接口都有，图生图是把那个 Ref Adapter 移植到 DiffSynth 上跑（`notebooks/hf_space_anima/anima_ref.py`，参数口径与 notebook 一致），档案换个 endpoint 就切过去。
 
 ## 5. 开发与部署
 

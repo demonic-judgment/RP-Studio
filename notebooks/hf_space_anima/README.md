@@ -9,19 +9,20 @@ app_file: app.py
 python_version: "3.12"
 startup_duration_timeout: 1h
 pinned: false
-short_description: Anima text-to-image on ZeroGPU, OpenAI-compatible API
+short_description: Anima text-to-image and reference image-to-image on ZeroGPU
 ---
 
 # Anima on ZeroGPU
 
-把 **Anima** 文生图模型跑在 HuggingFace ZeroGPU 上，对外提供 OpenAI 兼容接口。
-用的人不需要装环境、不需要显卡，一个 `POST /v1/images/generations` 就能出图；
-RP-Studio 里填两个字段就能直接接上。
+把 **Anima** 跑在 HuggingFace ZeroGPU 上，对外提供 OpenAI 兼容接口：文生图走
+`POST /v1/images/generations`，图生图走 `POST /v1/images/edits`。
+用的人不需要装环境、不需要显卡；RP-Studio 里填两个字段就能直接接上。
 
 - **底模**：`circlestone-labs/Anima` 的 ComfyUI 单文件权重（2B DiT），用 DiffSynth-Studio 直接加载；
 - **加速**：融合官方涡轮 LoRA，8 步出图；
+- **图生图**：Anima Reference Adapter v2（183M），移植到 DiffSynth 的 DiT 上跑；
 - **硬件**：ZeroGPU 的 RTX PRO 6000 Blackwell 半卡，模型常驻峰值不到 8GB；
-- **入口**：`/v1/images/generations` 出图，`/diag` 看运行时状态，Web 界面也能直接点着玩。
+- **入口**：两个图像接口 + `/diag` 看运行时状态，Web 界面也能直接点着玩。
 
 ## 两个档位
 
@@ -78,8 +79,8 @@ hf upload <你的用户名>/anima-zerogpu . \
 
 `--repo-type space` 不能省：漏掉它不报错，只会静默建一个同名 **model** 仓库，Space 页面一直空白。
 
-首次构建要下 4.18G 底模 + 1.19G 文本编码器 + 250M VAE + 148M 涡轮 LoRA，再加两个 tokenizer。
-**建议在 Settings 里开持久化存储**，否则每次重启都要重下。
+首次构建要下 4.18G 底模 + 1.19G 文本编码器 + 250M VAE + 148M 涡轮 LoRA + 183M 参考适配器，
+再加两个 tokenizer。**建议在 Settings 里开持久化存储**，否则每次重启都要重下。
 
 ## 启动期的两条约束
 
@@ -136,8 +137,48 @@ curl -X POST "https://<user>-<space>.hf.space/v1/images/generations" \
 
 ### `GET /diag`
 
-看配额身份（`X-IP-Token`）、每个权重被认成什么、启动耗时、当前档位的声明秒数与调度预算。
-出图报错时先看这里。
+看配额身份（`X-IP-Token`）、每个权重被认成什么、启动耗时、当前档位的声明秒数与调度预算、
+图生图适配器装没装上。出图报错时先看这里。
+
+## 图生图
+
+### `POST /v1/images/edits`
+
+multipart，参考图字段名 `image`（和商业网关一致），其余字段和 `/generations` 一样：
+
+```bash
+curl -X POST "https://<user>-<space>.hf.space/v1/images/edits" \
+  -F "image=@face.png" \
+  -F "prompt=1girl, sitting, cafe, looking at viewer, soft light" \
+  -F "size=1024x1024" -F "quality=fast"
+```
+
+走的是 **Anima Reference Adapter v2**，不是像素级图生图：参考图只提供「画谁、怎么画」
+（脸、发型、眼睛、服装、画风），**姿势、构图、场景仍然由 prompt 决定**。换装换动作也写进 prompt。
+
+| 字段 | 默认 | 行为 |
+|---|---|---|
+| `image` | — | 必填，PNG / JPEG；长边超 2048 先缩，再按 `ref_megapixels` 缩到目标面积 |
+| `ref_guidance` | 1.0（turbo）/ 4.5（base） | 往参考图推的力度。**1.0 = 参考参与但不额外跑模型**；调高更像，每步多一路分支、耗时翻倍。不传时按口径自动挑：`cfg ≤ 1.5 且步数 < 20` 算 turbo |
+| `ref_end` | 1.0 | 引导停在第几步（比例）。0.6 省时间、画面几乎不变 |
+| `ref_megapixels` | 1.0 | 参考图缩到的面积，显存紧就降到 0.5–0.7 |
+| `strength` | 1.0 | 适配器 LoRA 强度 |
+| `correction` | `apg` | 高引导时的颜色修正：`apg` / `rescale` / `none` |
+| `quality` / `steps` / `cfg` / `size` / `seed` / `n` | 同文生图 | 同上 |
+
+**为什么不是 DiffSynth 自带的 img2img**：`AnimaImagePipeline` 的 `input_image` +
+`denoising_strength` 是像素级重绘，构图和姿势会跟着参考图走；上面这套才是「只保脸和画风」。
+DiffSynth 没实现参考适配器，所以把它从 ComfyUI 节点移植了过来 —— 两边其实是同一份 DiT 代码，
+模块名和内部方法完全一致，移植版在 `anima_ref.py`，参数口径和 notebook 一致。
+
+垫在下面的三个事实：
+
+- **参考只算一遍**。v2 是非对称注意力：参考 token 只看自己、跳过文本 cross-attn，所以它和
+  采样步、提示词、目标图都无关，K/V 在每个 block 上算一次就能反复用（1MP 约 1GB 显存，出完图就释放）。
+- **不保留构图**。参考帧挂在目标网格之外的 RoPE 坐标上，模型读它当外观而不是当底图 ——
+  想把参考图「原样改一改」这条路走不通，那不是这个适配器的训练目标。
+- **只支持 v2**。pilot（两帧）每一步都要重算参考，在 4 秒预算里塞不下，`ANIMA_REF_ADAPTER`
+  指到 pilot 文件会直接报错。
 
 ## 在 RP-Studio 里怎么填
 
@@ -145,8 +186,8 @@ curl -X POST "https://<user>-<space>.hf.space/v1/images/generations" \
 
 | 字段 | 填什么 |
 |---|---|
-| 请求方式 | **文生图**。这个 Space 只有 `/v1/images/generations`，没有 `/images/edits`，选图生图会直接 404 |
-| Endpoint | `https://<user>-<space>.hf.space/v1/images/generations` |
+| 请求方式 | **文生图** → `/v1/images/generations`；**图生图** → `/v1/images/edits`（角色的那张面部大图会作为 `image` 上传） |
+| Endpoint | `https://<user>-<space>.hf.space/v1/images/generations`（或 `…/v1/images/edits`） |
 | API Key | Space 里设了 `API_KEY` 就填同一个值；没设就留空 |
 
 参数 JSON 会被**整块当成请求体**发出去，应用只在末尾补一个 `prompt`，所以键名就是接口字段名：
@@ -249,8 +290,14 @@ ANIMA_BASE_REPO      = circlestone-labs/Anima      # 默认值，不用改
 | `ANIMA_LORA_SCALE` | `1.0` | 融合强度 |
 | `ANIMA_QWEN_TOKENIZER_ID` | `Qwen/Qwen3-0.6B` | 只下 tokenizer 文件 |
 | `ANIMA_T5_TOKENIZER_ID` | `google/t5-v1_1-xxl` | 同上，依赖 `sentencepiece` + `protobuf>=7.36.1` |
+| `ANIMA_REF_ADAPTER` | `anima_ref_adapter_v2_r64.safetensors` | 图生图适配器；`none` = 不下、`/edits` 回 501 |
+| `ANIMA_REF_ADAPTER_REPO` | `ElectronGirl/anima-ref-adapter` | 适配器所在仓库 |
+| `REF_GUIDANCE` | `1.0` | turbo 口径下请求没传时的参考引导强度 |
+| `REF_GUIDANCE_BASE` | `4.5` | base 口径（cfg>1.5 或步数≥20）下的默认值 |
+| `REF_END` / `REF_MEGAPIXELS` / `REF_STRENGTH` | `1.0` / `1.0` / `1.0` | 同上，都是图生图的默认值 |
 | `GPU_DURATION` | `3`（挂 LoRA）/ `4` | 常规请求的声明秒数 |
 | `DEFAULT_STEPS` / `DEFAULT_CFG` | `8` / `1.0`；不挂 LoRA 时 `30` / `4.5` | 请求里什么都没传时的口径 |
+| `BASE_SEC` / `PER_MP_SEC` / `REF_SEC` | `3.4` / `0.04` / `0.2` | 时长模型的三个常数，见文件头 |
 | `API_KEY` | 空 | 非空时校验 `Authorization: Bearer …` |
 
 ## 许可
