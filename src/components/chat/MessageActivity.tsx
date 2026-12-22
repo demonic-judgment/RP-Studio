@@ -49,10 +49,10 @@ function formatElapsed(seconds: number) {
 /**
  * 消息顶部的活动流：运行期显示当前阶段 + 计时，结束后收成一行可展开的执行轨迹。
  *
- * 后端只回正文、不回推理文本，所以「思考」这一段实际不存在——
- * 计时直接挂在「正在回复」上（见 agentActivityMessages.responding）。
- * 等模型开始返回 reasoning_content（MessageMeta.reasoning）时，
- * 这里会自动切回「正在思考 → 正在回复」，并把推理文本作为一条 text 项折叠进来。
+ * 思维链就走这里：模型透出 reasoning_content 时（MessageMeta.reasoning），
+ * 先以「正在思考」出现、把推理原文实时铺开；正文一开始流出就换成「正在回复」；
+ * 结束后收成「思考 X 秒」，点开还能回看整段推理。
+ * 不支持推理的模型没有这一段，计时直接挂在「正在回复」上（responding）。
  */
 export const MessageActivity = memo(function MessageActivity({
   message,
@@ -69,14 +69,16 @@ export const MessageActivity = memo(function MessageActivity({
   }, [running]);
 
   const logs = running ? (liveLogs ?? []) : parseLogs(message.meta.logs);
+  const reasoning = message.meta.reasoning?.trim() ?? "";
 
   const items = useMemo<AgentActivityItem[]>(() => {
     const next: AgentActivityItem[] = [];
-    if (message.meta.reasoning) {
+    if (reasoning) {
       next.push({
         id: "reasoning",
         type: "text",
-        content: message.meta.reasoning,
+        // 推理是模型的原话：保留换行与缩进，不要当 Markdown 再解析一遍
+        content: <span className="block whitespace-pre-wrap break-words">{reasoning}</span>,
       });
     }
     logs.forEach((log, index) => {
@@ -89,24 +91,39 @@ export const MessageActivity = memo(function MessageActivity({
       });
     });
     return next;
-  }, [logs, message.meta.reasoning, running]);
+  }, [logs, reasoning, running]);
 
   // 已经落库、又没有轨迹可看的消息不占位置
   if (!running && items.length === 0) return null;
 
+  // 只有推理、没有工作流日志时，摘要里的时长用真正的思考时长，而不是整轮请求耗时
+  const soloThought = Boolean(reasoning) && logs.length === 0;
+  const measuredMs = soloThought
+    ? (message.meta.reasoningMs ?? message.meta.durationMs ?? 0)
+    : (message.meta.durationMs ?? 0);
   const duration = running
     ? startedAt
       ? Math.max(0, (now - startedAt) / 1000)
       : 0
-    : Math.max(0, (message.meta.durationMs ?? 0) / 1000);
+    : Math.max(0, measuredMs / 1000);
 
-  const thinking = Boolean(message.meta.reasoning) && !message.content;
+  const thinking = Boolean(reasoning) && !message.content;
+
+  /**
+   * 有工作流日志时的收尾摘要要自己拼：组件的默认算法会把那条推理文本也算成一个「步骤」，
+   * 于是 3 条日志会显示成「完成 4 个步骤」。这里分开数，思考时长也只取 `reasoningMs`。
+   */
+  const summary =
+    reasoning && logs.length
+      ? `思考 ${formatElapsed((message.meta.reasoningMs ?? 0) / 1000)} · ${logs.length} 个步骤`
+      : undefined;
 
   return (
     <AgentActivity
       items={items}
       status={running ? "working" : "complete"}
       duration={duration}
+      summary={summary}
       activeLabel={thinking ? agentActivityMessages.thinking : agentActivityMessages.responding}
       renderWorkingStatus={({ label, duration: elapsed }) => (
         <ThinkingShimmer className="truncate">

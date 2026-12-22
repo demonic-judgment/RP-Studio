@@ -203,6 +203,10 @@ export interface MessageVariant {
   status?: MessageStatus;
   /** 这一版正文里摘出来的生图提示词：切版本时画面也要跟着对上 */
   imagePrompt?: string;
+  /** 这一版的推理原文（思维链）：切回这一版时活动流要显示当时那段思考 */
+  reasoning?: string;
+  /** 这一版的思考耗时（毫秒）：从第一个推理字到正文开始流出 */
+  reasoningMs?: number;
 }
 
 export interface MessageMeta {
@@ -222,10 +226,12 @@ export interface MessageMeta {
   /** 当前版本在 variants 里的下标；content 始终等于它 */
   variantIndex?: number;
   /**
-   * 模型返回的推理文本（reasoning_content）。当前后端只透出正文，
-   * 这条字段留给接上推理流之后使用：有值时活动流会先走「正在思考」。
+   * 模型返回的推理文本（思维链，来自 reasoning_content / reasoning）。
+   * 不放进正文：正文只留台词进气泡，推理只在活动流里实时铺开、结束后可展开回看。
    */
   reasoning?: string;
+  /** 思考耗时（毫秒）：从第一个推理字到正文开始流出，摘要写成「思考 X 秒」 */
+  reasoningMs?: number;
   /**
    * 从这条回复里摘出来的生图提示词（回复正文里的那段 JSON 不会进气泡）。
    * 存 raw 而不是拼装结果：提示词块改了之后重新生图应该跟着新编排走。

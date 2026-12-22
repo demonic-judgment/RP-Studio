@@ -90,7 +90,11 @@ export function validateWorkflow(workflow: Workflow): string[] {
 /* -------------------------------- 执行器 --------------------------------- */
 
 export interface WorkflowRunEvent {
-  kind: "start" | "log" | "delta" | "end" | "error";
+  /**
+   * `reasoning` 与 `delta` 分开：推理文本只在活动流里展示，
+   * 不能和正文混进同一个缓冲（否则会被当成回复写进气泡）。
+   */
+  kind: "start" | "log" | "delta" | "reasoning" | "end" | "error";
   nodeId?: string;
   nodeTitle?: string;
   message: string;
@@ -102,6 +106,8 @@ export interface WorkflowRunResult {
   messages: ChatMessage[];
   errors: string[];
   logs: { nodeId: string; nodeTitle: string; message: string; level: string }[];
+  /** 各模型节点吐出的推理文本，按执行顺序拼接；没有就是空串 */
+  reasoning: string;
 }
 
 interface RunState {
@@ -151,6 +157,8 @@ export async function runWorkflow(params: {
 
   const logs: WorkflowRunResult["logs"] = [];
   const errors: string[] = [];
+  /** 每个模型节点各自一段推理，一个节点可能被走到多次，按到达顺序拼起来 */
+  const reasoningParts: string[] = [];
   const outputs: Record<string, string> = {};
   const byId = new Map(workflow.nodes.map((n) => [n.id, n]));
   const outgoing = new Map<string, string[]>();
@@ -178,7 +186,7 @@ export async function runWorkflow(params: {
   const entry = workflow.nodes.find((n) => n.kind === "input");
   if (!entry) {
     errors.push("工作流缺少输入节点，已回退到默认装配");
-    return { text: "", messages: initialMessages, errors, logs };
+    return { text: "", messages: initialMessages, errors, logs, reasoning: "" };
   }
 
   const visit = async (node: WorkflowNode, state: RunState, depth: number): Promise<void> => {
@@ -274,7 +282,11 @@ export async function runWorkflow(params: {
             onDelta: (_delta, full) => {
               onEvent?.({ kind: "delta", nodeId: node.id, nodeTitle: node.title, message: full });
             },
+            onReasoning: (_delta, full) => {
+              onEvent?.({ kind: "reasoning", nodeId: node.id, nodeTitle: node.title, message: full });
+            },
           });
+          if (response.reasoning.trim()) reasoningParts.push(response.reasoning.trim());
           if (response.aborted) {
             pushLog("已停止生成", "warn");
             next.text = response.content;
@@ -321,5 +333,11 @@ export async function runWorkflow(params: {
     finalText = Object.values(outputs).pop() ?? "";
   }
 
-  return { text: finalText, messages: finalMessages, errors, logs };
+  return {
+    text: finalText,
+    messages: finalMessages,
+    errors,
+    logs,
+    reasoning: reasoningParts.join("\n\n"),
+  };
 }

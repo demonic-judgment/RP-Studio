@@ -4,7 +4,7 @@
 
 **它是什么** — React 19 + TypeScript + Vite 单页应用。PGlite（编译成 WASM 的 Postgres）把空间、角色、会话、消息、模型配置全部存进浏览器 IndexedDB：没有后端、没有账号、也没有服务端数据库；模型请求由浏览器直接发往任意 OpenAI 兼容网关。整站是纯静态资源，可部署到 Cloudflare Workers / Pages / Vercel / Netlify。
 
-**它特别在哪** — 把「一次对话请求」拆成一条可观察、可编排的流水线：上下文块决定送什么 → 前置脚本可改写消息栈 → 工作流决定怎么调模型 → 结果带着执行日志落库。每个中间环节都能在界面上预览或试运行，而不是埋在一次 `fetch` 里。编排属于空间：所有角色共用同一份流水线，只有「角色档案」那一段按角色、按会话取文字——它从你写的角色设定起步，每 N 轮由后台整理出一版新的原文，回头再看旧消息时用的仍是当时那一版。生图接在链路末尾——角色回复可以顺带一句绘图提示词，应用把它从气泡里摘走，按可排序的提示词块拼成 prompt 去画这一幕——默认文生图，切到实验性的图生图时才会带上角色从空间底图库里选中的那张面部大图；聊到哪儿，画面就换到哪儿。
+**它特别在哪** — 把「一次对话请求」拆成一条可观察、可编排的流水线：上下文块决定送什么 → 前置脚本可改写消息栈 → 工作流决定怎么调模型 → 结果带着执行日志落库。每个中间环节都能在界面上预览或试运行，而不是埋在一次 `fetch` 里。编排属于空间：所有角色共用同一份流水线，只有「角色档案」那一段按角色、按会话取文字——它从你写的角色设定起步，每 N 轮由后台整理出一版新的原文，回头再看旧消息时用的仍是当时那一版。生图接在链路末尾——角色回复可以顺带一句绘图提示词，应用把它从气泡里摘走，按可排序的提示词块拼成 prompt 去画这一幕——默认文生图，切到实验性的图生图时才会带上角色从空间底图库里选中的那张面部大图；聊到哪儿，画面就换到哪儿。模型若透出推理文本（`reasoning_content` / `reasoning`），它不进气泡：活动流里实时铺开，正文开始流出后收成「思考 X 秒」，点开还能回看整段思维链。
 
 **数据边界** — API Key 明文存在本地 IndexedDB；跨域调用依赖服务商的 CORS；PGlite 的 WASM 首次加载约 3 MB（gzip 后），之后由浏览器缓存。请勿在公用电脑上使用生产密钥。
 
@@ -63,9 +63,9 @@ pnpm deploy     # vite build && wrangler deploy（先 wrangler login）
 2. `assembleContext()` 按空间的有序上下文块产出 `ChatMessage[]`，附带 trace 与 token 估算——块是空间的，但 `kind: "system"` 读空间的共享提示词、`kind: "character"` 读当前会话该注入的那一版角色档案（`profiles`，没有就用角色设定原文）；「实时绘制场景」开着时，`kind: "image"` 的 system 预设（要求回复开头返回生图 JSON）一并进入消息栈；
 3. 空间若配置了前置脚本，`runScript()` 可返回新消息栈覆盖装配结果；
 4. `resolveModelConfig()` 取设置里「当前」那条模型档案（全局只有一份生效配置，空间与角色都不单独绑定模型）；
-5. 分流：`chatCompletion()` 直接请求，或 `runWorkflow()` 走 DFS 节点编排；`onDelta` 只写内存里的 `stream.buffer`；
-6. `finish()` 在结束 / 中止 / 出错时**一次性**追加消息落库，状态为 `done` / `stopped` / `error`；中止与报错也保留已生成的部分；
-7. 流式期间消息列表渲染一条 `streaming-virtual` 虚拟消息，不写库；
+5. 分流：`chatCompletion()` 直接请求，或 `runWorkflow()` 走 DFS 节点编排；`onDelta` 只写内存里的 `stream.buffer`，`onReasoning` 只写 `stream.reasoning`（推理与正文分开，不混进气泡）；
+6. `finish()` 在结束 / 中止 / 出错时**一次性**追加消息落库，状态为 `done` / `stopped` / `error`；中止与报错也保留已生成的部分；推理原文与思考耗时写进 `meta.reasoning / reasoningMs`，重新生成时随每一版存进 `meta.variants`；
+7. 流式期间消息列表渲染一条 `streaming-virtual` 虚拟消息（带实时 `content` 与 `meta.reasoning`），不写库；
 8. `finish()` 落库前用 `extractImagePrompt()` 把正文里的生图 JSON 摘掉：**入库的就是摘干净的台词**，JSON 只进 `meta.imagePrompt`；「实时绘制场景」打开且摘到提示词时，**不 await** 地触发 `generateImage()`，按当前气泡分组、用当前角色选中的底图作参考画图。
 
 **启动时序** — `src/main.tsx` 的 `initDb()` 是「即发即忘」并行启动，React 随后立即挂载；`App.tsx` 用 `ready` / `initError` 两个分支显示启动态与失败态。`initDb()` 通过 `readyPromise` 单例去重，被 `main.tsx` 与 `store.init()` 调用两次也不会重复建表。
@@ -103,7 +103,7 @@ pnpm deploy     # vite build && wrangler deploy（先 wrangler login）
 
 | 技术 / API | 入口文件 | 职责 | 关键决策 |
 | --- | --- | --- | --- |
-| `fetch` + `ReadableStream` | `src/lib/llm.ts` | OpenAI 兼容请求、SSE 手解、中止、错误归类 | **不是 `EventSource`**；参数 JSON 整体即请求体，`buildBody` 只覆写 `messages` 并给 `stream` 补缺省 `true`，缺 `model` 直接报错；是否流式看响应 `content-type` 含不含 `event-stream`，否则回退 `res.json()`（参数里关掉 `stream` 时同样走这条路）；按空行分帧、`parts.pop()` 留半包；错误体最多取 300 字 |
+| `fetch` + `ReadableStream` | `src/lib/llm.ts` | OpenAI 兼容请求、SSE 手解、中止、错误归类 | **不是 `EventSource`**；参数 JSON 整体即请求体，`buildBody` 只覆写 `messages` 并给 `stream` 补缺省 `true`，缺 `model` 直接报错；是否流式看响应 `content-type` 含不含 `event-stream`，否则回退 `res.json()`（参数里关掉 `stream` 时同样走这条路）；按空行分帧、`parts.pop()` 留半包；推理文本认 `reasoning_content`（DeepSeek / 多数兼容网关）与 `reasoning`（OpenRouter），流式从 `delta` 累积、非流式从 `message` 取，`onReasoning(delta, full)` 逐段回调并在 `ChatResponse.reasoning` 汇总；错误体最多取 300 字 |
 | endpoint 规范化 | `src/lib/settings.ts` | `normalizeEndpoint` / `legacyBaseUrlToEndpoint` / `looksLikeBaseUrl` | 档案存**完整 endpoint**（含 `/chat/completions`），运行期只补 `https://`、去尾斜杠，**不拼接任何路径**；`looksLikeBaseUrl` 只用于界面上提示「可能只填了 Base URL」，不拦请求 |
 | 上下文装配 | `src/lib/context.ts` | 有序块 → messages、负数下标切片、变量插值、trace、token 估算；`character` 块读角色档案（无档案退回角色设定） | 任意相邻同 `role` 合并成一条（`\n\n` 分隔）；无 `user` 块时自动在末尾补输入；`interpolate` 支持 `{{char}} {{user}} {{input}} {{time}} {{history}}`，`time` 缺省取本地时间 |
 | DFS 执行器 | `src/lib/workflow.ts` | 节点构造、默认图、校验、执行 | 每个分支复制消息栈互不污染；`depth > 32` 判环；`llm` 节点参数与全局参数浅合并、节点优先；`{{nodeId.output}}` 引用前序节点输出；无输出节点时退化为 `Object.values(outputs).pop()` |
@@ -130,7 +130,7 @@ pnpm deploy     # vite build && wrangler deploy（先 wrangler login）
 | 聊天 | `src/components/chat/{ChatView,ChatHeader,MessageList,MessageItem,MessageActivity,Composer,Markdown}.tsx` | 全部接收 `space` + `character` 两个对象；顶栏标题是角色名、副标题 `空间 · 角色` |
 | 流式回复面 | `src/components/agents/streaming-response.tsx` | beUI 源码内联，无 npm 包；`status` 三态（streaming / complete / error）驱动 `aria-busy`，流式期间不出现操作条，结束后 `y: 4 → 0` 淡入；内置复制 / 重新生成 / 有帮助 / 无帮助，`extraActions` 插槽追加本项目的删除与「模型 · 时间」；`labels` 换成中文；`contentClassName` 只调字号，排版仍交给 `.md` |
 | 输入条 | `src/components/chat/Composer.tsx` + `src/components/agents/prompt-input.tsx` | beUI prompt-input 承载 textarea 与工具带：正文独占一行，下方左侧是当前模型档案的 Select（选中即 `setActiveModel`），右侧发送 / 停止（图标切换动效 + 微弱投影）；快捷语与 token 估算留在卡片顶部 |
-| 活动流 | `src/components/agents/agent-activity/` + `src/components/chat/MessageActivity.tsx` | beUI 源码内联。运行期占一行状态条（shimmer 标签 + `tabular-nums` 计时），结束后收成可展开的轨迹；目前只喂 `step` 项（工作流节点日志），`search` / `tool` / `trace` 三种行样式与类型已就位，等工具调用接入 |
+| 活动流 | `src/components/agents/agent-activity/` + `src/components/chat/MessageActivity.tsx` | beUI 源码内联。运行期占一行状态条（shimmer 标签 + `tabular-nums` 计时），结束后收成可展开的轨迹；喂两类项：`text` 承载模型推理原文（`whitespace-pre-wrap`，不按 Markdown 再解析），`step` 承载工作流节点日志；`search` / `tool` / `trace` 三种行样式与类型已就位，等工具调用接入 |
 | 编辑面板 | `src/components/character/ContextEditor.tsx`、`src/components/script/ScriptEditor.tsx`、`src/components/workflow/WorkflowEditor.tsx` | 原生 HTML5 拖拽排序 + 上下移按钮；装配预览走 `ui/Modal` 弹窗（不占抽屉版面，长内容自己滚）；脚本编辑器支持 Tab 插空格；工作流画布试运行不写库 |
 | 兜底 | `src/components/ErrorBoundary.tsx` | class 组件 `getDerivedStateFromError` |
 | 主页背景 | `src/components/home/Backdrop.tsx`、`src/components/drawers/BackgroundSettings.tsx`、`src/lib/image.ts` | 背景层固定 `-z-10` 且 `aria-hidden`；层次是「底色 → 自定义图 → 强调色光斑 → 网格」，设了图就把上面几层压淡，内容列同步从 `bg-surface/55 backdrop-blur-[2px]` 切成 `bg-surface/45 backdrop-blur-xl backdrop-saturate-150`，让底图在列内化成柔光、列外保持清晰；上传的图在浏览器里缩到长边 2560 再转 WebP，动图 / SVG 原样保留 |
@@ -153,7 +153,7 @@ pnpm deploy     # vite build && wrangler deploy（先 wrangler login）
 | 位置 | 规则 | 为什么 |
 | --- | --- | --- |
 | `stream` 订阅 | 只订布尔值（`stream.running && stream.sessionId === activeSessionId`），**不要** `useStore((s) => s.stream)` | 每个 SSE chunk 都会换 `stream` 引用，订整对象等于让顶栏、输入层、整列消息跟着每个 chunk 重渲染 |
-| 正在写入的那条 | 单独 `StreamingBubble` 订阅 `buffer` / `logs` / `startedAt` | chunk 级重渲染被关进一个子树，外面完全不动 |
+| 正在写入的那条 | 单独 `StreamingBubble` 订阅 `buffer` / `reasoning` / `logs` / `startedAt` | chunk 级重渲染被关进一个子树，外面完全不动 |
 | `useSmoothText` | 追平立刻停掉 rAF，`text` 变长再启动 | 模型停顿的那几百毫秒里没有新字可揭，空转只会白烧 60 帧/秒 |
 | `MessageItem` / `MessageActivity` / `MessageList` / `ChatHeader` | 全部 `memo`，传进去的回调用 `useCallback` | 打字时 `ChatView` 每键都重渲染；memo 边界一旦被内联箭头打破，整列消息会跟着每个字符走一遍 |
 | `Markdown` | `normalizeParagraphs` → `splitMarkdownBlocks` → 只解析尾块 | 6k 字整段重解析约 1.5ms/帧，按块缓存后尾块约 0.1ms（归一 0.095ms + 切块 0.047ms）。两步切分都带 HTML 容器块状态机（按同名标签的开闭计数推进），块内不做 keepTight 判断、空行不切块，成本是一次 `test` + 命中时才跑两条正则。消毒后的 `boldQuotes` 也在这条热路径上：它只走文本节点，按最近的块级祖先把节点编组后交给 `planQuotes()` 扫一遍（同一段里的引号可能被 `<br>` 切成好几个节点，开合状态必须跨节点延续），整块没有引号时直接返回原串 |
@@ -314,6 +314,7 @@ schema_meta(id int pk, version int)
 - **初始消息**：角色的 `greeting` 在**新建会话**时插值后作为一条 `assistant` 消息写入（`meta.greeting = true`，界面显示「开场」），因此它天然进入历史、能被历史块取到，也能像普通消息一样复制 / 删除。留空则新会话显示角色介绍空态，已存在的会话不会被补写；换角色 = 换一整套会话。
 - **写入策略**：流式过程只在内存累积，结束后一次性落库；停止 / 出错也保存已生成部分。
 - **重新生成 = 多版本**：对 assistant 消息重新生成时**沿用原消息的 id 与 createdAt**，生成完用同一个 id 写回，历史回答存进 `meta.variants`（`{ content, createdAt }[]`，含当前这一版），`meta.variantIndex` 指向当前版。`content` 列始终等于 `variants[variantIndex].content`，所以上下文装配、导出、复制都拿当前选中的那一版。切换版本只改 `content` + `meta`，不产生新行；消息删除时版本跟着走。编辑用户消息（`editMessage`）视为换了前提，旧回答丢弃重跑。
+- **思维链**：与正文是两条流。`llm.ts` 认 `reasoning_content` / `reasoning`，`onReasoning` 只写 `stream.reasoning`，`onDelta` 只写 `stream.buffer`；工作流里每个 `llm` 节点的推理作为 `reasoning` 事件按 `nodeId` 各存一段，汇总时按执行顺序用空行拼接。`finish()` 落库时写 `meta.reasoning` 与 `meta.reasoningMs`（从第一个推理字到正文开始流出；整轮耗时仍在 `meta.durationMs`），`variants[i]` 同步带这两项，`switchVariant` 切版本时一起还原、旧版没有推理就清空。只有推理没有正文（思考阶段被停止）也落库。界面：`MessageActivity` 把推理原文作为 `text` 项实时铺开，运行态标签在只有推理时是「正在思考」、正文开始流出后切「正在回复」（`MessageItem` 此时不再叠打字点）；结束后收成「思考 X 秒」，有工作流日志时自拼「思考 X 秒 · N 个步骤」而不是把推理算成一个步骤；点开可回看整段推理。
 - **生图提示词**：绘图 JSON **不留在正文里**——`finish()` 落库时把 `content` 换成摘干净的台词，那句提示词单独存进 `meta.imagePrompt`，重新生图 / 切版本时复用。这样下一轮 `assembleContext()` 喂回模型的历史里没有 JSON：省 token，也不会让模型学会复读模板。「回复只有 JSON」时正文为空，气泡退化成一行「画面已更新」（仍可编辑原文 / 重新生成 / 删除）。库里若还留着带 JSON 的旧正文，启动与导入时会由 `stripLegacyImageJson()` 就地清洗——先用 `content like '%{%'` 在 SQL 里筛可疑行，只改真能解析出提示词的那些。
 - **图片二维结构**：`images` 表的 `message_id` 是第一维（绑定哪条气泡），同一 `message_id` 下的多行是第二维（多次重新生图，按 `created_at` 升序）。`character_id` 记生成时是哪个角色在聊。重新生图只 `insert` 新行，不覆盖旧图；图库按气泡分组展示全部版本。**第二维不是链**：所有图都拿角色当前选中的 `active_seed` 当底图，同一气泡的多版是「同一瞬间的不同候选」，翻页不会一版接一版地漂走。删除消息 / 截断历史时 `pruneImages()` 清掉失去落点的图；重新生成走「先删后插同 id」，所以要等消息写回之后再 prune。
 - **模型档案**：一条档案 = `endpoint`（完整地址，含 `/chat/completions`）+ `apiKey` + `params`（请求体 JSON），模型名写在 `params.model` 里，新建档案预置 `model / stream / temperature / top_p` 四个键。`settings` 表的 `app` 行里存 `models: ModelProfile[]` + `activeModelId`；`normalizeSettings()` 在 `init()` / 导入备份时做归一化：补齐 endpoint 形态、丢弃废弃字段、修正空数组 / 重复 id / 指向不存在档案的 `activeModelId`。

@@ -1,6 +1,6 @@
 /**
  * 中文默认文案。单个实例可以传 `labels` 覆盖，也可以用 LocaleProvider 全局提供。
- * 相比上游多一个 `responding`：后端只回正文、不回推理文本时，运行态标签直接用它。
+ * 相比上游多一个 `responding`：模型不透出推理文本、或正文已经开始流出时，运行态标签用它。
  */
 export const agentActivityMessages = {
   thinking: "正在思考",

@@ -7,17 +7,34 @@ export interface ChatRequest {
   messages: ChatMessage[];
   signal?: AbortSignal;
   onDelta?: (delta: string, full: string) => void;
+  /** 模型透出推理文本（思维链）时逐段回调；不支持推理的模型不会调用 */
+  onReasoning?: (delta: string, full: string) => void;
 }
 
 export interface ChatResponse {
   content: string;
+  /** 模型返回的推理原文（思维链）；没有就是空串 */
+  reasoning: string;
   aborted: boolean;
   model?: string;
   usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
 }
 
+/** 各网关的推理字段名不同：DeepSeek / 多数兼容网关用 reasoning_content，OpenRouter 用 reasoning */
+interface ReasoningCarrier {
+  reasoning_content?: string | null;
+  reasoning?: string | null;
+}
+
+function reasoningOf(source?: ReasoningCarrier | null): string {
+  return source?.reasoning_content || source?.reasoning || "";
+}
+
 interface CompletionChunk {
-  choices?: { delta?: { content?: string | null; reasoning_content?: string | null }; message?: { content?: string } }[];
+  choices?: {
+    delta?: ReasoningCarrier & { content?: string | null };
+    message?: ReasoningCarrier & { content?: string | null };
+  }[];
   usage?: ChatResponse["usage"];
   error?: { message?: string };
 }
@@ -45,6 +62,7 @@ export async function chatCompletion({
   messages,
   signal,
   onDelta,
+  onReasoning,
 }: ChatRequest): Promise<ChatResponse> {
   const endpoint = normalizeEndpoint(config.endpoint);
   if (!endpoint) throw new Error("尚未配置 endpoint");
@@ -83,15 +101,19 @@ export async function chatCompletion({
   if (!built.stream || !res.body || !contentType.includes("event-stream")) {
     const json = (await res.json()) as CompletionChunk;
     if (json.error?.message) throw new Error(json.error.message);
-    const content = json.choices?.[0]?.message?.content ?? "";
-    onDelta?.(content, content);
-    return { content, aborted: false, model: built.model, usage: json.usage };
+    const message = json.choices?.[0]?.message;
+    const content = message?.content ?? "";
+    const reasoning = reasoningOf(message);
+    if (reasoning) onReasoning?.(reasoning, reasoning);
+    if (content) onDelta?.(content, content);
+    return { content, reasoning, aborted: false, model: built.model, usage: json.usage };
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   let full = "";
+  let fullReasoning = "";
   let usage: ChatResponse["usage"];
   let aborted = false;
 
@@ -116,7 +138,13 @@ export async function chatCompletion({
           }
           if (chunk.error?.message) throw new Error(chunk.error.message);
           if (chunk.usage) usage = chunk.usage;
-          const delta = chunk.choices?.[0]?.delta?.content ?? "";
+          const choice = chunk.choices?.[0];
+          const reasoningDelta = reasoningOf(choice?.delta);
+          if (reasoningDelta) {
+            fullReasoning += reasoningDelta;
+            onReasoning?.(reasoningDelta, fullReasoning);
+          }
+          const delta = choice?.delta?.content ?? "";
           if (delta) {
             full += delta;
             onDelta?.(delta, full);
@@ -136,5 +164,5 @@ export async function chatCompletion({
     reader.releaseLock();
   }
 
-  return { content: full, aborted, model: built.model, usage };
+  return { content: full, reasoning: fullReasoning, aborted, model: built.model, usage };
 }

@@ -59,6 +59,11 @@ export interface StreamState {
   running: boolean;
   sessionId: string | null;
   buffer: string;
+  /**
+   * 正在流出的推理文本。和 `buffer` 分开存：
+   * 正文要进气泡、推理只进活动流，混在一起会把思考当成台词。
+   */
+  reasoning: string;
   logs: { nodeTitle: string; message: string; level: string }[];
   startedAt: number | null;
   mode: "chat" | "workflow";
@@ -233,6 +238,7 @@ const emptyStream: StreamState = {
   running: false,
   sessionId: null,
   buffer: "",
+  reasoning: "",
   logs: [],
   startedAt: null,
   mode: "chat",
@@ -894,12 +900,15 @@ export const useStore = create<Store>((set, get) => ({
     const content = variants[next].content;
     const status = variants[next].status ?? "done";
     // 切到正常版本时顺手清掉上一条的错误文案，失败版自己带着「请求失败：…」正文；
-    // 生图提示词跟着版本一起切，否则画面会一直对着上一次的文案画
+    // 生图提示词跟着版本一起切，否则画面会一直对着上一次的文案画；
+    // 推理文本同理：老版本没有推理时要清空，不能挂着上一版的思考不放
     const meta = {
       ...message.meta,
       variantIndex: next,
       error: undefined,
       imagePrompt: variants[next].imagePrompt,
+      reasoning: variants[next].reasoning,
+      reasoningMs: variants[next].reasoningMs,
     };
     await repo.updateMessage(messageId, { content, status, meta });
     set({
@@ -1017,7 +1026,17 @@ export const useStore = create<Store>((set, get) => ({
         createdAt: target.createdAt,
         variants: target.meta.variants?.length
           ? target.meta.variants
-          : [{ content: target.content, createdAt: target.createdAt, status: target.status }],
+          : [
+              {
+                content: target.content,
+                createdAt: target.createdAt,
+                status: target.status,
+                imagePrompt: target.meta.imagePrompt,
+                // 这一版的推理也要成为「第 1 版」，否则切回去时思考过程凭空消失
+                reasoning: target.meta.reasoning,
+                reasoningMs: target.meta.reasoningMs,
+              },
+            ],
       };
       // 连自身一起删掉，生成完再用同一个 id 写回
       await repo.deleteMessagesFrom(activeSessionId, target.id);
@@ -1106,11 +1125,31 @@ export const useStore = create<Store>((set, get) => ({
     const startedAt = Date.now();
     const mode: StreamState["mode"] = space.workflow?.enabled ? "workflow" : "chat";
 
+    /**
+     * 推理文本单独累积：`set` 是异步的，finish 需要的是这一轮最终的结果。
+     * `reasoningMs` 只算「从第一个推理字到正文开始流出」这一段，
+     * 用它写成「思考 X 秒」；整轮耗时另有 `durationMs`。
+     */
+    let reasoning = "";
+    let reasoningStartedAt = 0;
+    let reasoningEndedAt = 0;
+    const reasoningByNode = new Map<string, string>();
+    const noteReasoning = (full: string, nodeKey?: string) => {
+      if (!full) return;
+      if (!reasoningStartedAt) reasoningStartedAt = Date.now();
+      reasoning = nodeKey === undefined ? full : [...reasoningByNode.values()].join("\n\n");
+    };
+    // 正文开始流出：思考阶段到此为止（只在第一次正文增量时记一次）
+    const noteReply = () => {
+      if (reasoningStartedAt && !reasoningEndedAt) reasoningEndedAt = Date.now();
+    };
+
     set({
       stream: {
         running: true,
         sessionId: activeSessionId,
         buffer: "",
+        reasoning: "",
         logs: [],
         startedAt,
         mode,
@@ -1143,7 +1182,12 @@ export const useStore = create<Store>((set, get) => ({
     };
 
     const finish = async (content: string, status: Message["status"], meta: Message["meta"]) => {
-      if (!content && status !== "error") {
+      const reasoningText = reasoning.trim();
+      const reasoningMs = reasoningStartedAt
+        ? Math.max(0, (reasoningEndedAt || Date.now()) - reasoningStartedAt)
+        : 0;
+      // 只有推理、没有正文也值得留下：思考阶段被停止时，用户至少能看到想到哪一步了
+      if (!content && status !== "error" && !reasoningText) {
         set({ stream: emptyStream });
         return;
       }
@@ -1156,18 +1200,30 @@ export const useStore = create<Store>((set, get) => ({
       const extracted = extractImagePrompt(content);
       const text = status === "error" ? content : extracted.text;
       // 整条回复只有生图 JSON、又抽不出提示词：存下来只是一条空气泡，直接丢掉
-      if (!text && !extracted.prompt && status !== "error") {
+      if (!text && !extracted.prompt && status !== "error" && !reasoningText) {
         set({ stream: emptyStream });
         return;
       }
-      const nextMeta: Message["meta"] = extracted.prompt
-        ? { ...meta, imagePrompt: extracted.prompt }
-        : meta;
+      const nextMeta: Message["meta"] = { ...meta };
+      if (extracted.prompt) nextMeta.imagePrompt = extracted.prompt;
+      if (reasoningText) {
+        nextMeta.reasoning = reasoningText;
+        if (reasoningMs) nextMeta.reasoningMs = reasoningMs;
+      }
       // 重新生成：新回答作为最新一版追加，历史版本原样保留（同样只存摘干净的正文）
+      // 推理文本跟着版本走：切回这一版时，活动流要显示当时那段思考
       const variants = carry
         ? [
             ...carry.variants,
-            { content: text, createdAt: nowIso(), status, imagePrompt: extracted.prompt },
+            {
+              content: text,
+              createdAt: nowIso(),
+              status,
+              imagePrompt: extracted.prompt,
+              ...(reasoningText
+                ? { reasoning: reasoningText, reasoningMs: reasoningMs || undefined }
+                : {}),
+            },
           ]
         : undefined;
       const saved = await repo.appendMessage({
@@ -1218,8 +1274,15 @@ export const useStore = create<Store>((set, get) => ({
           scriptTimeoutMs: state.settings.scriptTimeoutMs,
           onEvent: (event: WorkflowRunEvent) => {
             if (event.kind === "delta") {
+              noteReply();
               set((s) => ({ stream: { ...s.stream, buffer: event.message } }));
               maybeEarlyGenerate(event.message);
+            } else if (event.kind === "reasoning") {
+              // 每个模型节点各自一段：后一个节点的推理接在前一段后面，不互相覆盖
+              const key = event.nodeId ?? event.nodeTitle ?? "llm";
+              reasoningByNode.set(key, event.message);
+              noteReasoning(event.message, key);
+              set((s) => ({ stream: { ...s.stream, reasoning } }));
             } else if (event.kind === "log" || event.kind === "error") {
               set((s) => ({
                 stream: {
@@ -1265,8 +1328,13 @@ export const useStore = create<Store>((set, get) => ({
           messages: outbound,
           signal: abortController.signal,
           onDelta: (_delta, full) => {
+            noteReply();
             set((s) => ({ stream: { ...s.stream, buffer: full } }));
             maybeEarlyGenerate(full);
+          },
+          onReasoning: (_delta, full) => {
+            noteReasoning(full);
+            set((s) => ({ stream: { ...s.stream, reasoning } }));
           },
         });
         await finish(response.content, response.aborted ? "stopped" : "done", {

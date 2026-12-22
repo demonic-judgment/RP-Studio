@@ -369,9 +369,10 @@ function MessageItemBase({
           </div>
         ) : message.content ? (
           <Markdown content={revealed} streaming={Boolean(streaming)} />
-        ) : (
+        ) : responseStatus === "streaming" && !message.meta.reasoning ? (
+          // 已经在推思维链时，活动流就是「在等」的提示，再叠一组打字点只是重复
           <TypingDots />
-        )}
+        ) : null}
       </StreamingResponse>
 
       {variants.length > 1 && (

@@ -179,6 +179,8 @@ const noop = () => {};
  */
 function StreamingBubble({ character, seed }: { character: Character; seed: string }) {
   const buffer = useStore((s) => s.stream.buffer);
+  // 推理文本单独订阅：活动流里的「正在思考」就是这段实时文本
+  const reasoning = useStore((s) => s.stream.reasoning);
   const logs = useStore((s) => s.stream.logs);
   const startedAt = useStore((s) => s.stream.startedAt);
   const mode = useStore((s) => s.stream.mode);
@@ -193,10 +195,10 @@ function StreamingBubble({ character, seed }: { character: Character; seed: stri
       role: "assistant",
       content: buffer,
       status: "streaming",
-      meta: { viaWorkflow: mode === "workflow" },
+      meta: { viaWorkflow: mode === "workflow", reasoning },
       createdAt: createdAtRef.current,
     }),
-    [buffer, mode, sessionId],
+    [buffer, reasoning, mode, sessionId],
   );
 
   const live = useMemo(() => ({ startedAt, logs }), [startedAt, logs]);
