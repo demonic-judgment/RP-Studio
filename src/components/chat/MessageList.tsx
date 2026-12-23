@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowDown, ChevronRight } from "lucide-react";
 import { useStore } from "../../lib/store";
@@ -7,6 +7,9 @@ import { interpolate } from "../../lib/context";
 import { countRounds, pickProfile, profileText } from "../../lib/profile";
 import { CharacterAvatar, characterSeed } from "../character/CharacterAvatar";
 import { MessageItem } from "./MessageItem";
+
+/** 一次挂载多少条消息：长会话只渲染最近一页，向上滚再按页加载（带滚动位置补偿） */
+const PAGE_SIZE = 40;
 
 export const MessageList = memo(function MessageList({
   space,
@@ -38,10 +41,26 @@ export const MessageList = memo(function MessageList({
   const bottomRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
   const atBottomRef = useRef(true);
+  // 消息窗口：默认只挂最近一页，向上滚再按页把更早的消息放进 DOM
+  const [startIndex, setStartIndex] = useState(() => Math.max(0, messages.length - PAGE_SIZE));
+  const maxStart = Math.max(0, messages.length - PAGE_SIZE);
+  const start = Math.min(startIndex, maxStart);
+  const startRef = useRef(start);
+  startRef.current = start;
+  const visibleMessages = start > 0 ? messages.slice(start) : messages;
+  const pendingPrependHeight = useRef<number | null>(null);
+  const scrollRaf = useRef(0);
 
   useEffect(() => {
     atBottomRef.current = atBottom;
   }, [atBottom]);
+
+  useEffect(
+    () => () => {
+      if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current);
+    },
+    [],
+  );
 
   // 用 mask 让消息在悬浮输入层上缘自然淡出（不再叠一层不透明色带），
   // 因此底部只需预留 淡出高度 + 呼吸间距。淡出带收窄到 32px，
@@ -53,13 +72,33 @@ export const MessageList = memo(function MessageList({
   const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
+    // 浏览器会把 1e9 夹到最大滚动位置：不用读 scrollHeight，少一次强制布局
+    el.scrollTo({ top: 1e9, behavior });
   };
+
+  const loadEarlier = useCallback(() => {
+    const current = startRef.current;
+    if (current <= 0 || pendingPrependHeight.current !== null) return;
+    const el = scrollRef.current;
+    pendingPrependHeight.current = el ? el.scrollHeight : 0;
+    setStartIndex(Math.max(0, current - PAGE_SIZE));
+  }, []);
+
+  // 往上展开一页后把 scrollTop 垫回原位置，视图不会因为上方插入内容而跳走
+  useLayoutEffect(() => {
+    const before = pendingPrependHeight.current;
+    if (before === null) return;
+    pendingPrependHeight.current = null;
+    const el = scrollRef.current;
+    if (!el) return;
+    const delta = el.scrollHeight - before;
+    if (delta > 0) el.scrollTop += delta;
+  }, [start]);
 
   useEffect(() => {
     if (atBottom) {
       const el = scrollRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
+      if (el) el.scrollTop = 1e9;
     }
     // 不再依赖流式正文：正文是逐帧长高的，React 侧的 chunk 更新滞后于实际高度，
     // 贴底交给下面的 ResizeObserver 更准，也少一次每 chunk 的强制布局。
@@ -73,7 +112,7 @@ export const MessageList = memo(function MessageList({
     const observer = new ResizeObserver(() => {
       if (!atBottomRef.current) return;
       const el = scrollRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
+      if (el) el.scrollTop = 1e9;
     });
     observer.observe(content);
     return () => observer.disconnect();
@@ -86,14 +125,25 @@ export const MessageList = memo(function MessageList({
   }, [activeSessionId]);
 
   const onScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 140);
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      const el = scrollRef.current;
+      if (!el) return;
+      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+      if (nearBottom !== atBottomRef.current) {
+        atBottomRef.current = nearBottom;
+        setAtBottom(nearBottom);
+      }
+      // 滚到顶部附近且不在跟随底部时，自动往前展开一页
+      if (!nearBottom && el.scrollTop < 240 && startRef.current > 0) loadEarlier();
+    });
   };
 
   // 往上滚的瞬间就交还控制权：否则逐帧贴底的那一次滚动会把用户拽回来
   const onWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     if (event.deltaY >= 0) return;
+    if (!atBottomRef.current) return;
     atBottomRef.current = false;
     setAtBottom(false);
   };
@@ -122,9 +172,18 @@ export const MessageList = memo(function MessageList({
               />
             ) : (
               <>
-                {/* 有消息之后设定也不能消失：压成列表顶部的一块，随消息一起滚走 */}
-                <CharacterBrief key={character.id} character={character} seed={seed} />
-                {messages.map((message) => (
+                {start > 0 ? (
+                  <button
+                    type="button"
+                    onClick={loadEarlier}
+                    className="mx-auto my-1 rounded-full bg-surface-2/70 px-3 py-1.5 text-[11px] text-fg-subtle transition-colors hover:bg-surface-3 hover:text-fg"
+                  >
+                    显示更早的 {Math.min(start, PAGE_SIZE)} 条消息
+                  </button>
+                ) : (
+                  <CharacterBrief key={character.id} character={character} seed={seed} />
+                )}
+                {visibleMessages.map((message) => (
                   <MessageItem
                     key={message.id}
                     message={message}
@@ -156,6 +215,7 @@ export const MessageList = memo(function MessageList({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.9 }}
             onClick={() => {
+              atBottomRef.current = true;
               setAtBottom(true);
               scrollToBottom();
             }}
@@ -228,9 +288,10 @@ function StreamingBubble({ character, seed }: { character: Character; seed: stri
 function CharacterBrief({ character, seed }: { character: Character; seed: string }) {
   const userName = useStore((s) => s.settings.userName);
   const profiles = useStore((s) => s.profiles);
-  const messages = useStore((s) => s.messages);
+  // 只订轮数这个数字：消息数组在流式/保存时会换引用，订整份会跟着白重渲染
+  const rounds = useStore((s) => countRounds(s.messages));
   const [open, setOpen] = useState(true);
-  const snapshot = useMemo(() => pickProfile(profiles, countRounds(messages)), [profiles, messages]);
+  const snapshot = useMemo(() => pickProfile(profiles, rounds), [profiles, rounds]);
   const setting = useMemo(
     () => interpolate(profileText(character, snapshot), { char: character.name, user: userName }).trim(),
     [character, snapshot, userName],

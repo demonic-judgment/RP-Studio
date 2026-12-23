@@ -157,7 +157,11 @@ export function interpolate(
 }
 
 /** 按负数下标切片历史：[-5,-1] = 倒数第 5 条到倒数第 1 条 */
-export function sliceHistory(history: ChatMessage[], from: number, to: number): ChatMessage[] {
+export function sliceHistory<T extends Pick<ChatMessage, "role" | "content">>(
+  history: readonly T[],
+  from: number,
+  to: number,
+): T[] {
   const n = history.length;
   if (n === 0) return [];
   const norm = (i: number) => (i < 0 ? n + i : i);
@@ -196,11 +200,6 @@ export function assembleContext(params: {
   // 有档案用档案，没有就用角色设定原文 —— 第 0 版就是用户自己写的那段
   const archive = (character.profile ?? "").trim();
   const characterText = archive || (character.systemPrompt ?? "").trim();
-
-  const historyMessages: ChatMessage[] = history.map((m) => ({
-    role: m.role,
-    content: m.content,
-  }));
 
   const messages: ChatMessage[] = [];
   const trace: AssembledContext["trace"] = [];
@@ -297,7 +296,11 @@ export function assembleContext(params: {
         break;
       }
       case "history": {
-        const slice = sliceHistory(historyMessages, block.from, block.to);
+        // 先按下标切片再映射：默认只取最近十几条，长会话里不必为整个历史每轮建一份新对象
+        const slice = sliceHistory(history, block.from, block.to).map((m) => ({
+          role: m.role,
+          content: m.content,
+        }));
         messages.push(...slice);
         trace.push({
           blockId: block.id,

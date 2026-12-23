@@ -68,7 +68,7 @@ pnpm deploy     # vite build && wrangler deploy（先 wrangler login）
 7. 流式期间消息列表渲染一条 `streaming-virtual` 虚拟消息（带实时 `content` 与 `meta.reasoning`），不写库；
 8. `finish()` 落库前用 `extractImagePrompt()` 把正文里的生图 JSON 摘掉：**入库的就是摘干净的台词**，JSON 只进 `meta.imagePrompt`；「实时绘制场景」打开且摘到提示词时，**不 await** 地触发 `generateImage()`，按当前气泡分组、用当前角色选中的底图作参考画图。
 
-**启动时序** — `src/main.tsx` 的 `initDb()` 是「即发即忘」并行启动，React 随后立即挂载；`App.tsx` 用 `ready` / `initError` 两个分支显示启动态与失败态。`initDb()` 通过 `readyPromise` 单例去重，被 `main.tsx` 与 `store.init()` 调用两次也不会重复建表。
+**启动时序** — 页面外壳先由 `index.html` 内联的 `#boot-splash` 立即画出来（样式也内联，不依赖 JS / 外部 CSS / WASM）；独立的 `src/db-boot.ts` 入口不 import React，HTML 解析到就开始 `initDb()` 的动态 import，与 `src/main.tsx` 并行加载。`initDb()` 通过 `readyPromise` 单例去重，被 `db-boot.ts`、`main.tsx` 与 `store.init()` 多次调用也只会初始化一次；`App.tsx` 在 `ready` / `initError` 后淡出移除内联启动页。
 
 ---
 
@@ -82,7 +82,7 @@ pnpm deploy     # vite build && wrangler deploy（先 wrangler login）
 | --- | --- | --- | --- |
 | React `^19.3.1` + react-dom | `src/main.tsx` | `StrictMode` + `createRoot` | — |
 | TypeScript `^7.0.2` | `tsconfig.json` | ES2022 / `moduleResolution: bundler` / `strict` / `noUnused*` | `lib` 必须含 `WebWorker`（`script-worker.ts`），`types` 必须含 `node`（`vite.config.ts` 用 `node:url`） |
-| Vite `^8.3.6` + `@vitejs/plugin-react` `^6.2.1` | `vite.config.ts` | 开发服务器 5173、`build.target: es2022`、`manualChunks` 拆 vendor | `optimizeDeps.exclude: ["@electric-sql/pglite"]`：PGlite 用 `new URL("...wasm", import.meta.url)` 定位资源，进预构建会路径错乱；`modulePreload: false` 关掉预加载助手，否则它会跟着动态 chunk 一起被静态引入，PGlite 退回同步加载；PGlite 在 `manualChunks` 里必须 `return`（交给 Vite 自己切），落进 `vendor` 兜底等于把它焊进首屏 |
+| Vite `^8.3.6` + `@vitejs/plugin-react` `^6.2.1` | `vite.config.ts` | 开发服务器 5173、`build.target: es2022`、`manualChunks` 拆 vendor | `optimizeDeps.exclude: ["@electric-sql/pglite"]`：PGlite 用 `new URL("...wasm", import.meta.url)` 定位资源，进预构建会路径错乱；`build.modulePreload: { polyfill: false }` 让入口的静态依赖（react / vendor / 共享组件等）在 HTML 里提前 modulepreload，避免「先下入口再发现依赖」的瀑布，同时不生成 polyfill；`manualChunks` 必须把 Vite 的预加载助手单独切到 `preload` chunk，否则静态入口会连带把动态 PGlite chunk 拉进首屏；PGlite 在 `manualChunks` 里必须 `return`（交给 Vite 自己切），落进 `vendor` 兜底等于把它焊进首屏 |
 | Tailwind CSS `^4.3.5` + `@tailwindcss/vite` | `vite.config.ts`、`src/index.css` | 无 config 文件，全部靠 `@theme inline` | `@/*` 别名在 Vite 与 `components.json` 两处都要一致 |
 | shadcn CLI `^4.23.0`（dev） | `components.json` | `new-york` / Tailwind v4 / `cssVariables: true` / `tailwind.config: ""` | 配置已就绪，不要再跑 `shadcn init`（会覆盖主题变量）；新增组件用 `pnpm exec shadcn add <组件>` |
 | wrangler `^4.158.0`（dev） | `wrangler.jsonc` | `assets.directory: ./dist` + `not_found_handling: single-page-application` | `run_worker_first: false`，纯静态，无 Worker 代码 |
@@ -115,7 +115,7 @@ pnpm deploy     # vite build && wrangler deploy（先 wrangler login）
 | 技术 / API | 入口文件 | 职责 |
 | --- | --- | --- |
 | CSS 变量 + `color-mix(in oklab, …)` + `@theme inline` | `src/index.css` | 单 `--accent` 派生整套 Material 3 色板、亮暗主题、9 组强调色、shadcn 令牌兼容层、`.md` 排版、关键帧；填充式层级不描外框，用户气泡另有一层弱阴影，暗色的三级文字单独拉开对比度；圆角与内边距成对定义，间距令牌与 `.md` 代码块共用；多行输入的滚动条与缩放手柄收进圆角内侧 |
-| 内联同步脚本 + `matchMedia` | `index.html`、`src/lib/theme.ts` | 首屏前恢复主题防闪烁、跟随系统、更新 `meta[theme-color]` |
+| 内联同步脚本 + `matchMedia` | `index.html`、`src/lib/theme.ts` | 首屏前恢复主题防闪烁、跟随系统、更新 `meta[theme-color]`；同时内联 `#boot-splash` 的样式与标记，按 `data-theme` / `data-accent` 跟随主题与强调色，React 就绪后淡出移除 |
 | `motion` `^14.10.1`（`motion/react`） | `src/components/ui/*`、`src/components/motion/*` | `AnimatePresence`、spring、`layoutId` 下划线、抽屉与 Toast 动效 |
 | `ResizeObserver` + `mask-image` | `src/components/chat/Composer.tsx`、`MessageList.tsx` | 悬浮输入层高度上报与消息区淡出，靠同一个 `bottomInset` 联动 |
 | Pointer Events + SVG 贝塞尔 | `src/components/workflow/WorkflowEditor.tsx` | 画布平移、指针锚点缩放、拖拽连线、适应画布 |
@@ -179,10 +179,10 @@ pnpm deploy     # vite build && wrangler deploy（先 wrangler login）
 ```text
 RP-Studio/
 ├─ README.md                    # 架构 / 技术栈索引 / 领域模型 / 部署
-├─ index.html                   # 首屏主题恢复 + 旧版本资源加载失败时的自救重载
+├─ index.html                   # 内联启动页 + 主题恢复 + 旧版本资源加载失败时的自救重载
 ├─ package.json
 ├─ LICENSE                      # Apache-2.0
-├─ vite.config.ts               # React + Tailwind v4；@ 别名；PGlite 排除预构建
+├─ vite.config.ts               # React + Tailwind v4；@ 别名；PGlite 排除预构建；earlyAssetsPlugin
 ├─ components.json              # shadcn CLI 配置（new-york / Tailwind v4）
 ├─ tsconfig.json
 ├─ wrangler.jsonc               # Workers 静态资源 + SPA 回退
@@ -195,7 +195,8 @@ RP-Studio/
 │  ├─ anima_comfyui_api.ipynb   # 文生图自建后端：Anima + Turbo LoRA + FastAPI
 │  └─ hf_space_anima/           # 同一后端的 ZeroGPU Space（DiffSynth + gradio），含图生图
 └─ src/
-   ├─ main.tsx                  # 入口：并行启动 DB + 挂载 App
+   ├─ main.tsx                  # 入口：并行启动 DB + 挂载 App + 生产环境注册 SW
+   ├─ db-boot.ts                # 独立小入口：只启动 initDb()，和 main.tsx 并行加载
    ├─ App.tsx                   # 背景层 + 左栏/内容列两栏铺满 + 抽屉编排 + 主题监听
    ├─ index.css                 # 设计令牌、全局样式、Markdown 排版、关键帧
    ├─ lib/
@@ -483,7 +484,7 @@ pnpm build       # tsc --noEmit && vite build
 pnpm deploy      # vite build && wrangler deploy（先 wrangler login）
 ```
 
-`wrangler.jsonc` 使用 `assets.directory: ./dist` + `not_found_handling: "single-page-application"`，`run_worker_first: false`，无需任何服务端代码。也可直接托管到 Pages / Vercel / Netlify——PGlite 只在浏览器运行。首次打开需要下载 PGlite 的 WASM（约 3 MB，gzip 后），之后由浏览器缓存。
+`wrangler.jsonc` 使用 `assets.directory: ./dist` + `not_found_handling: "single-page-application"`，`run_worker_first: false`，无需任何服务端代码。也可直接托管到 Pages / Vercel / Netlify——PGlite 只在浏览器运行。首次打开需要下载 PGlite 的 WASM（约 3 MB，gzip 后），之后由浏览器缓存。生产构建由 `vite.config.ts` 的 `earlyAssetsPlugin` 在 `index.html` 中把 `db-boot` 入口插到主入口之前，提前 `modulepreload` PGlite 入口 chunk、`preload` 其 wasm / data 产物，并生成 `sw.js`：预缓存首屏壳，`/assets/*` 走 cache-first（PGlite 大文件首次加载时顺带写入 CacheStorage，二次访问与离线直接命中）；`main.tsx` 只在生产环境注册它，dev 不接管。
 
 ### 5.2 Cloudflare Workers 构建配置
 
@@ -505,7 +506,7 @@ pnpm deploy      # vite build && wrangler deploy（先 wrangler login）
 
 ### 5.3 缓存与版本错位
 
-`public/_headers` 钉死三类缓存策略（构建时随 `public/` 一起拷进 `dist/`，由 Workers 在响应静态资源时套用）：`/assets/*` 文件名带内容哈希，给 `max-age=31536000, immutable`；`/` 与 `/index.html` 给 `no-cache`，每次回源校验；其余沿用 Workers 默认的 `public, max-age=0, must-revalidate`。
+`public/_headers` 钉死三类缓存策略（构建时随 `public/` 一起拷进 `dist/`，由 Workers 在响应静态资源时套用）：`/assets/*` 文件名带内容哈希，给 `max-age=31536000, immutable`；`/`、`/index.html` 与生成的 `/sw.js` 给 `no-cache`，每次回源校验；其余沿用 Workers 默认的 `public, max-age=0, must-revalidate`。
 
 不显式钉住就会撞上「重新部署后整页空白」：浏览器缓存着上一版的 `index.html`，它引用的 `/assets/index-<旧 hash>.js` 已被新部署删掉，模块加载 404，React 挂不上去，控制台只有一条 `Failed to load module script`。**SPA 回退返回的 index.html 不带 ETag / Cache-Control**，浏览器会按启发式规则自己决定存多久，不能指望默认行为兜住。
 
@@ -552,7 +553,7 @@ pnpm dlx shadcn@latest add tooltip
 
 **已知限制**
 
-- PGlite 运行在主线程，数万条消息的查询会有短暂卡顿；消息列表**不做虚拟滚动**，一次渲染整条会话，几百条以上时首屏与滚动明显变重（流式热路径已按 §2.6 收敛，瓶颈在 DOM 数量而不是重渲染）。
+- PGlite 运行在主线程，数万条消息的查询会有短暂卡顿；消息列表默认只渲染最近 40 条，向上滚再按页展开并补偿滚动位置，不做真正意义上的 DOM 虚拟化，特别长的会话展开后仍会变重（流式热路径已按 §2.6 收敛）。
 - 同一浏览器的多个标签页共用一个 IndexedDB，极端并发写入可能互相覆盖（无 BroadcastChannel 同步）。
 - API Key 明文存在本地 IndexedDB；跨域调用依赖模型服务商的 CORS 支持。
 - 工作流是「可编排的有向图 + 顺序 DFS 遍历」，不是图灵完备调度器；无重试 / 定时 / 并行节点。

@@ -1,18 +1,57 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { useStore } from "./lib/store";
 import { useWideLayout } from "./lib/hooks/use-wide-layout";
 import { applyTheme, watchSystemTheme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import { Backdrop } from "./components/home/Backdrop";
 import { ChatView } from "./components/chat/ChatView";
-import { ImageStage } from "./components/image/ImageStage";
-import { LeftDrawer } from "./components/drawers/LeftDrawer";
 import { Sidebar } from "./components/drawers/Sidebar";
-import { SettingsDrawer } from "./components/drawers/SettingsDrawer";
-import { SpaceDrawer } from "./components/drawers/SpaceDrawer";
-import { CharacterEditor } from "./components/character/CharacterEditor";
 import { Toasts } from "./components/ui/Toasts";
 import { Button } from "./components/ui/Button";
+
+// 首屏只带聊天区。抽屉、角色编辑器和悬浮画面都用不到就永远不下载，
+// 拆成独立 chunk 也让 dev 冷启动少编译几千行组件。
+const loadImageStage = () => import("./components/image/ImageStage");
+const loadLeftDrawer = () => import("./components/drawers/LeftDrawer");
+const loadSettingsDrawer = () => import("./components/drawers/SettingsDrawer");
+const loadSpaceDrawer = () => import("./components/drawers/SpaceDrawer");
+const loadCharacterEditor = () => import("./components/character/CharacterEditor");
+
+const ImageStageLazy = lazy(() => loadImageStage().then((m) => ({ default: m.ImageStage })));
+const LeftDrawerLazy = lazy(() => loadLeftDrawer().then((m) => ({ default: m.LeftDrawer })));
+const SettingsDrawerLazy = lazy(() => loadSettingsDrawer().then((m) => ({ default: m.SettingsDrawer })));
+const SpaceDrawerLazy = lazy(() => loadSpaceDrawer().then((m) => ({ default: m.SpaceDrawer })));
+const CharacterEditorLazy = lazy(() => loadCharacterEditor().then((m) => ({ default: m.CharacterEditor })));
+
+/**
+ * 抽屉首次打开时才挂载、之后保持挂载：关闭时组件还在，Drawer
+ * 自己的退出动画才能播完；打开按钮在静态壳里，一点就触发按需加载。
+ */
+function DeferredDrawer({
+  which,
+  children,
+}: {
+  which: "left" | "settings" | "space" | "character";
+  children: ReactNode;
+}) {
+  const open = useStore((s) => s.drawer === which);
+  const [mounted, setMounted] = useState(open);
+  useEffect(() => {
+    if (open) setMounted(true);
+  }, [open]);
+  if (!mounted) return null;
+  return <Suspense fallback={null}>{children}</Suspense>;
+}
+
+function DeferredImageStage() {
+  const enabled = useStore((s) => s.settings.imageEnabled);
+  if (!enabled) return null;
+  return (
+    <Suspense fallback={null}>
+      <ImageStageLazy />
+    </Suspense>
+  );
+}
 
 export default function App() {
   const wide = useWideLayout();
@@ -28,6 +67,17 @@ export default function App() {
     void init();
   }, [init]);
 
+  // index.html 里的启动页会一直盖在最上层，直到界面可显示（或报错）再淡出移除。
+  // 放在 React 里而不是入口脚本里：ready / initError 的状态这里最清楚。
+  useEffect(() => {
+    if (!ready && !initError) return;
+    const splash = document.getElementById("boot-splash");
+    if (!splash) return;
+    splash.classList.add("is-out");
+    const timer = window.setTimeout(() => splash.remove(), 240);
+    return () => window.clearTimeout(timer);
+  }, [ready, initError]);
+
   useEffect(() => {
     applyTheme(theme, accent);
     return watchSystemTheme(theme, accent, () => {
@@ -36,10 +86,38 @@ export default function App() {
     });
   }, [theme, accent]);
 
+  // 启动完成后趁浏览器空闲把按需组件预取回来，首次点开抽屉不用等 chunk。
+  useEffect(() => {
+    if (!ready) return;
+    const warm = () => {
+      void Promise.allSettled([
+        loadImageStage(),
+        loadLeftDrawer(),
+        loadSettingsDrawer(),
+        loadSpaceDrawer(),
+        loadCharacterEditor(),
+      ]);
+    };
+    const idle = (
+      window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      }
+    );
+    if (typeof idle.requestIdleCallback === "function") {
+      const id = idle.requestIdleCallback(warm, { timeout: 2500 });
+      return () => idle.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warm, 1200);
+    return () => window.clearTimeout(timer);
+  }, [ready]);
+
   if (!ready) {
+    // 正常情况下 index.html 的内联 #boot-splash 已经盖满整屏，React 这里不必再画一遍
+    //（少挂一个 Backdrop 和一堆模糊光斑）。仅当它已被移除而 store 又回到未就绪时兜底。
+    if (document.getElementById("boot-splash")) return null;
     return (
       <div className="relative flex h-full items-center justify-center">
-        <Backdrop />
         <div className="flex flex-col items-center gap-4">
           <div className="relative">
             <div className="absolute inset-0 scale-150 rounded-full bg-primary/25 blur-2xl" />
@@ -99,12 +177,22 @@ export default function App() {
       </div>
 
       {/* 悬浮画面：开关打开时才出现，可拖拽 / 缩放，压在抽屉之下 */}
-      <ImageStage />
+      <DeferredImageStage />
 
-      {wide ? null : <LeftDrawer />}
-      <SettingsDrawer />
-      <SpaceDrawer />
-      <CharacterEditor />
+      {wide ? null : (
+        <DeferredDrawer which="left">
+          <LeftDrawerLazy />
+        </DeferredDrawer>
+      )}
+      <DeferredDrawer which="settings">
+        <SettingsDrawerLazy />
+      </DeferredDrawer>
+      <DeferredDrawer which="space">
+        <SpaceDrawerLazy />
+      </DeferredDrawer>
+      <DeferredDrawer which="character">
+        <CharacterEditorLazy />
+      </DeferredDrawer>
       <Toasts />
     </div>
   );

@@ -6,6 +6,47 @@ import { estimateTokens } from "../../lib/utils";
 import { assembleContext } from "../../lib/context";
 import { PromptInput, type PromptInputMessages, type PromptModel } from "../agents/prompt-input";
 
+/**
+ * token 估算单独拆出来：它是输入层里唯一依赖整份历史消息的部分。
+ * 输入框为空时不挂载，流式生成期间的每个 chunk 就不会把整个 Composer 带着重渲染。
+ */
+function TokenEstimate({
+  space,
+  character,
+  input,
+  userName,
+  imageEnabled,
+}: {
+  space: Space;
+  character: Character;
+  input: string;
+  userName: string;
+  imageEnabled: boolean;
+}) {
+  const messages = useStore((s) => s.messages);
+  const tokens = useMemo(() => {
+    try {
+      return assembleContext({
+        space,
+        character,
+        history: messages,
+        input,
+        userName,
+        imageEnabled,
+      }).tokens;
+    } catch {
+      return estimateTokens(input);
+    }
+  }, [space, character, messages, input, userName, imageEnabled]);
+
+  if (tokens <= 0) return null;
+  return (
+    <span className="shrink-0 whitespace-nowrap pr-0.5 text-[10.5px] tabular-nums text-fg-subtle">
+      上下文 ≈ {tokens} tokens
+    </span>
+  );
+}
+
 /** 快捷语插入后要靠它把焦点还给输入框；textarea 由组件内部持有，只能用 id 拿 */
 const INPUT_ID = "composer-input";
 
@@ -37,8 +78,13 @@ export function Composer({
   /** 悬浮输入层的实际高度（含底部留白），消息列表据此预留空间 */
   onHeightChange?: (height: number) => void;
 }) {
-  const settings = useStore((s) => s.settings);
-  const messages = useStore((s) => s.messages);
+  // 按字段订阅，别订整份 settings：调无关设置时输入层不该跟着重渲染。
+  const modelProfiles = useStore((s) => s.settings.models);
+  const activeModelId = useStore((s) => s.settings.activeModelId);
+  const enterToSend = useStore((s) => s.settings.enterToSend);
+  const showTokenEstimate = useStore((s) => s.settings.showTokenEstimate);
+  const userName = useStore((s) => s.settings.userName);
+  const imageEnabled = useStore((s) => s.settings.imageEnabled);
   const setActiveModel = useStore((s) => s.setActiveModel);
   const shellRef = useRef<HTMLDivElement>(null);
 
@@ -55,30 +101,15 @@ export function Composer({
   }, [onHeightChange]);
 
   const models = useMemo<PromptModel[]>(
-    () => settings.models.map((profile) => ({ value: profile.id, label: profile.name })),
-    [settings.models],
+    () => modelProfiles.map((profile) => ({ value: profile.id, label: profile.name })),
+    [modelProfiles],
   );
 
   // 上下文装配要扫一遍全部历史，打完一个字就重算会让长会话里的输入发涩。
   // 用降级值兜住：正文照常即时上屏，token 估算晚一帧跟上。
   const deferredValue = useDeferredValue(value);
-
-  const tokens = useMemo(() => {
-    if (!settings.showTokenEstimate || !deferredValue.trim()) return 0;
-    try {
-      const assembled = assembleContext({
-        space,
-        character,
-        history: messages,
-        input: deferredValue,
-        userName: settings.userName,
-        imageEnabled: settings.imageEnabled,
-      });
-      return assembled.tokens;
-    } catch {
-      return estimateTokens(deferredValue);
-    }
-  }, [space, character, messages, settings.showTokenEstimate, settings.userName, settings.imageEnabled, deferredValue]);
+  const estimateTokensNow = showTokenEstimate && deferredValue.trim().length > 0;
+  const showQuickRow = space.quickPhrases.length > 0 || estimateTokensNow;
 
   const insertPhrase = (content: string) => {
     onChange(value.trim() ? `${value.trim()}\n${content}` : content);
@@ -95,7 +126,7 @@ export function Composer({
   // Enter 退化成换行，⌘/Ctrl+Enter 照旧提交（组件本身也会处理带修饰键的回车）。
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (
-      settings.enterToSend ||
+      enterToSend ||
       event.key !== "Enter" ||
       event.shiftKey ||
       event.metaKey ||
@@ -115,7 +146,7 @@ export function Composer({
     });
   };
 
-  const sendHint = settings.enterToSend
+  const sendHint = enterToSend
     ? "Enter 发送 · Shift+Enter 换行"
     : "⌘/Ctrl+Enter 发送";
 
@@ -128,13 +159,15 @@ export function Composer({
         className="pointer-events-auto mx-auto w-full max-w-[820px] px-3 pb-4 sm:px-5 sm:pb-5"
       >
         <div className="rounded-[26px] bg-surface/90 p-2.5 shadow-float-soft backdrop-blur-xl transition-shadow focus-within:shadow-focus-soft dark:bg-surface-2/95">
-          {(space.quickPhrases.length > 0 || tokens > 0) && (
+          {showQuickRow && (
             <div className="flex items-center gap-2 px-1 pb-1.5">
               <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar">
-                <span className="flex shrink-0 items-center gap-1 pl-1 pr-0.5 text-[10.5px] font-medium uppercase tracking-[0.1em] text-fg-subtle">
-                  <Sparkles size={11} />
-                  快捷语
-                </span>
+                {space.quickPhrases.length > 0 && (
+                  <span className="flex shrink-0 items-center gap-1 pl-1 pr-0.5 text-[10.5px] font-medium uppercase tracking-[0.1em] text-fg-subtle">
+                    <Sparkles size={11} />
+                    快捷语
+                  </span>
+                )}
                 {space.quickPhrases.map((phrase) => (
                   <button
                     key={phrase.id}
@@ -147,10 +180,14 @@ export function Composer({
                   </button>
                 ))}
               </div>
-              {tokens > 0 && (
-                <span className="shrink-0 whitespace-nowrap pr-0.5 text-[10.5px] tabular-nums text-fg-subtle">
-                  上下文 ≈ {tokens} tokens
-                </span>
+              {estimateTokensNow && (
+                <TokenEstimate
+                  space={space}
+                  character={character}
+                  input={deferredValue}
+                  userName={userName}
+                  imageEnabled={imageEnabled}
+                />
               )}
             </div>
           )}
@@ -161,7 +198,7 @@ export function Composer({
             value={value}
             onValueChange={onChange}
             models={models}
-            model={settings.activeModelId}
+            model={activeModelId}
             onModelChange={(id) => void setActiveModel(id)}
             onSubmit={() => onSend()}
             loading={streaming}

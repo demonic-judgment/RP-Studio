@@ -78,6 +78,7 @@ export function ChatView() {
 
       <div className="relative flex min-h-0 flex-1 flex-col">
         <MessageList
+          key={activeSessionId ?? "no-session"}
           space={space}
           character={character}
           bottomInset={composerHeight}

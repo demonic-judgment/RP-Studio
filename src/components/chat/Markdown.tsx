@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useMemo } from "react";
+import { memo, useDeferredValue, useMemo } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { cn } from "../../lib/utils";
@@ -334,7 +334,7 @@ const Block = memo(function Block({ html }: { html: string }) {
   return <div className="md-block" dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
-export function Markdown({
+export const Markdown = memo(function Markdown({
   content,
   className,
   streaming = false,
@@ -344,7 +344,12 @@ export function Markdown({
   /** 流式时最后一改块每帧都在变，走尾部解析；其余块只解析一次 */
   streaming?: boolean;
 }) {
-  const blocks = useMemo(() => splitMarkdownBlocks(normalizeParagraphs(content)), [content]);
+  // 打字机每帧都会推进 content：切成降级值后，marked + DOMPurify + 引号扫描
+  // 这些昂贵的解析只在浏览器空闲时跟最新文本，连续更新会被合并掉，
+  // 不会每帧都重解析正在长的最后一块。
+  const deferred = useDeferredValue(content);
+  const shown = streaming ? deferred : content;
+  const blocks = useMemo(() => splitMarkdownBlocks(normalizeParagraphs(shown)), [shown]);
   const tail = blocks.length - 1;
 
   return (
@@ -357,4 +362,4 @@ export function Markdown({
       ))}
     </div>
   );
-}
+});

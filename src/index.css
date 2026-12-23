@@ -312,6 +312,12 @@
     animation: in-up 0.32s var(--ease-out) both;
   }
 
+  /* 消息入场：历史消息改用纯 CSS 淡入上浮，省掉每条一个 motion 实例。
+     backwards 只作用于延迟阶段，播完回到默认样式，不在长列表里留合成层。 */
+  .msg-enter {
+    animation: msg-enter 0.22s var(--ease-out) backwards;
+  }
+
   .shimmer {
     background: linear-gradient(
       90deg,
@@ -358,6 +364,13 @@ textarea[class*="resize-y"]::-webkit-resizer {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12'><path d='M11 2 2 11M11 7 7 11' fill='none' stroke='%238a8680' stroke-opacity='.75' stroke-width='1.4' stroke-linecap='round'/></svg>");
   background-repeat: no-repeat;
   background-position: right 7px bottom 7px;
+}
+
+@keyframes msg-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
 }
 
 @keyframes in-up {

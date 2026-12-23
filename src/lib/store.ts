@@ -102,8 +102,12 @@ interface Store {
   /**
    * `persist: false` 只改内存，用于拖拽滑杆这类高频更新 ——
    * 背景图是几百 KB 的 data URL，每动一格就整行写 jsonb 会把拖动卡成幻灯片。
+   * `immediate: true` 用于明确动作（保存模型档案、切开关），立刻落库不排队。
    */
-  setSettings: (patch: Partial<AppSettings>, options?: { persist?: boolean }) => Promise<void>;
+  setSettings: (
+    patch: Partial<AppSettings>,
+    options?: { persist?: boolean; immediate?: boolean },
+  ) => Promise<void>;
   /** 按 id 覆盖保存（不存在则追加） */
   saveModel: (profile: ModelProfile) => Promise<void>;
   removeModel: (id: string) => Promise<void>;
@@ -173,41 +177,114 @@ interface Store {
 
 let abortController: AbortController | null = null;
 let initStarted = false;
+/** 切会话的序号：切走之后旧会话的异步查询回来就不要写回 */
+let sessionSelectSeq = 0;
+
+/**
+ * 设置持久化防抖：设置抽屉里改称呼、编辑提示词时每个键入都会调 setSettings，
+ * 而 settings 是一整行 jsonb（有时还带着几百 KB 的背景 data URL）。
+ * 把短时间内的连续修改合并成一次写库；明确动作传 `immediate` 立即落盘。
+ */
+const SETTINGS_PERSIST_DELAY = 120;
+type SettingsWaiter = { resolve: () => void; reject: (reason: unknown) => void };
+let settingsPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let settingsPending: AppSettings | null = null;
+let settingsWaiters: SettingsWaiter[] = [];
+let settingsSaveChain: Promise<void> = Promise.resolve();
+
+function flushPendingSettings(): Promise<void> {
+  if (settingsPersistTimer !== null) {
+    clearTimeout(settingsPersistTimer);
+    settingsPersistTimer = null;
+  }
+  const value = settingsPending;
+  settingsPending = null;
+  const waiters = settingsWaiters;
+  settingsWaiters = [];
+  if (value === null) {
+    waiters.forEach((waiter) => waiter.resolve());
+    return settingsSaveChain;
+  }
+  const task = settingsSaveChain
+    .catch(() => undefined)
+    .then(async () => {
+      try {
+        await repo.saveSetting("app", value);
+        waiters.forEach((waiter) => waiter.resolve());
+      } catch (err) {
+        waiters.forEach((waiter) => waiter.reject(err));
+        throw err;
+      }
+    });
+  settingsSaveChain = task.catch(() => undefined);
+  return task;
+}
+
+/** 供页面隐藏 / 导出前把防抖窗口里的设置补写进库 */
+export function flushSettingsNow(): Promise<void> {
+  return flushPendingSettings().catch(() => undefined);
+}
+
+function scheduleSettingsPersist(settings: AppSettings): Promise<void> {
+  settingsPending = settings;
+  if (settingsPersistTimer !== null) clearTimeout(settingsPersistTimer);
+  settingsPersistTimer = setTimeout(() => {
+    settingsPersistTimer = null;
+    void flushPendingSettings().catch(() => undefined);
+  }, SETTINGS_PERSIST_DELAY);
+  return new Promise<void>((resolve, reject) => {
+    settingsWaiters.push({ resolve, reject });
+  });
+}
+
+/** 老版本正文里残留的生图 JSON：只需要成功清洗一次，之后启动不再扫表 */
+const LEGACY_JSON_CLEAN_KEY = "rp.legacyJsonClean.v1";
 
 /**
  * 给还没有「生图 JSON 预设」的空间补一条（老数据 / 导入的备份）。
  * 只在图生图开启时调用：关着的时候补进去也看不到，没必要写库。
  */
 async function withImageDirective(spaces: Space[]): Promise<Space[] | null> {
-  const next: Space[] = [];
+  const next: Space[] = new Array(spaces.length);
   let changed = false;
-  for (const space of spaces) {
-    const blocks = space.contextBlocks ?? [];
-    const hasBlock = blocks.some((block) => block.kind === "image");
-    // 已有预设的空间：按现行文案升级（比例收回 1:1、清掉旧视图措辞），用户自己改过的内容不动
-    const contextBlocks = hasBlock
-      ? blocks.map((block) => {
-          if (block.kind !== "image") return block;
-          const content = upgradeImageDirective(block.content);
-          return content === block.content ? block : { ...block, content };
-        })
-      : ensureImageDirectiveBlock(blocks);
-    if (contextBlocks.every((block, index) => block === blocks[index])) {
-      next.push(space);
-      continue;
-    }
-    next.push(await repo.updateSpace(space.id, { contextBlocks }));
-    changed = true;
-  }
+  // 需要升级的空间各自写库，不再一条一条串行等往返
+  await Promise.all(
+    spaces.map(async (space, index) => {
+      const blocks = space.contextBlocks ?? [];
+      const hasBlock = blocks.some((block) => block.kind === "image");
+      // 已有预设的空间：按现行文案升级（比例收回 1:1、清掉旧视图措辞），用户自己改过的内容不动
+      const contextBlocks = hasBlock
+        ? blocks.map((block) => {
+            if (block.kind !== "image") return block;
+            const content = upgradeImageDirective(block.content);
+            return content === block.content ? block : { ...block, content };
+          })
+        : ensureImageDirectiveBlock(blocks);
+      if (contextBlocks.every((block, i) => block === blocks[i])) {
+        next[index] = space;
+        return;
+      }
+      changed = true;
+      next[index] = await repo.updateSpace(space.id, { contextBlocks });
+    }),
+  );
   return changed ? next : null;
 }
 
 /**
  * 一次性清洗老数据：早先只把生图 JSON 从渲染里藏起来，正文里还留着整段 JSON，
  * 于是每轮装配上下文都会把它重新喂给模型（费 token，还教模型复读模板）。
- * 只处理「确实解析出提示词」的消息，且只捞带 `{` 的行，成本很小。
+ * 只处理「确实解析出提示词」的消息，且只捞带 `{` 的行；成功清洗过就记一笔，
+ * 之后每次启动不再扫 messages 表（导入备份时强制再跑一遍）。
  */
-async function stripLegacyImageJson(): Promise<void> {
+async function stripLegacyImageJson(force = false): Promise<void> {
+  if (!force) {
+    try {
+      if (localStorage.getItem(LEGACY_JSON_CLEAN_KEY) === "1") return;
+    } catch {
+      /* 隐私模式下 localStorage 不可用，按未清洗处理 */
+    }
+  }
   const suspects = await repo.listJsonSuspectMessages();
   for (const message of suspects) {
     if (message.role !== "assistant") continue;
@@ -231,6 +308,11 @@ async function stripLegacyImageJson(): Promise<void> {
       };
     }
     await repo.updateMessage(message.id, { content: extracted.text, meta });
+  }
+  try {
+    localStorage.setItem(LEGACY_JSON_CLEAN_KEY, "1");
+  } catch {
+    /* 不能持久化就每次启动重新检查，结果仍是对的 */
   }
 }
 
@@ -365,14 +447,16 @@ export const useStore = create<Store>((set, get) => ({
       await initDb();
       // 尽量申请持久化存储，降低浏览器清理 IndexedDB 的概率
       void navigator.storage?.persist?.();
-      // 两组查询互不依赖，一起发：启动时 PGlite 每次往返都要等一轮
-      const [saved, initialSpaces] = await Promise.all([
+      // 三组启动查询互不依赖，一起发：启动时 PGlite 每次往返都要等一轮
+      const [saved, initialSpaces, initialCharacters] = await Promise.all([
         repo.loadSettings() as Promise<{ app?: Partial<AppSettings> }>,
         repo.listSpaces(),
+        repo.listCharacters(),
       ]);
       const settings: AppSettings = normalizeSettings(saved.app ?? {});
 
       let spaces = initialSpaces;
+      let characters = initialCharacters;
       if (spaces.length === 0) {
         for (const seed of SEED_SPACES) {
           const created = await repo.createSpace(seed.space, seed.characters[0]);
@@ -380,13 +464,12 @@ export const useStore = create<Store>((set, get) => ({
             await repo.createCharacter(created.space.id, extra);
           }
         }
-        spaces = await repo.listSpaces();
+        [spaces, characters] = await Promise.all([repo.listSpaces(), repo.listCharacters()]);
       }
-      const characters = await repo.listCharacters();
       // 上次就开着图生图：把缺预设的老空间一并补齐
       const upgraded = settings.imageEnabled ? await withImageDirective(spaces) : null;
       if (upgraded) spaces = upgraded;
-      // 老消息正文里的生图 JSON 清一次（失败不影响启动，下次还会再试）
+      // 老消息正文里的生图 JSON 清一次；清洗成功后记标记，之后启动不再扫表
       await stripLegacyImageJson().catch(() => undefined);
 
       const lastId = localStorage.getItem(LAST_CHARACTER_KEY);
@@ -418,7 +501,12 @@ export const useStore = create<Store>((set, get) => ({
       applyTheme(settings.theme, settings.accent);
     }
     if (options?.persist === false) return;
-    await repo.saveSetting("app", settings);
+    if (options?.immediate) {
+      settingsPending = settings;
+      await flushPendingSettings();
+      return;
+    }
+    await scheduleSettingsPersist(settings);
   },
 
   saveModel: async (profile) => {
@@ -427,32 +515,38 @@ export const useStore = create<Store>((set, get) => ({
     const models = exists
       ? settings.models.map((m) => (m.id === profile.id ? { ...profile } : m))
       : [...settings.models, { ...profile }];
-    await get().setSettings({
-      models,
-      activeModelId: models.some((m) => m.id === settings.activeModelId)
-        ? settings.activeModelId
-        : profile.id,
-    });
+    await get().setSettings(
+      {
+        models,
+        activeModelId: models.some((m) => m.id === settings.activeModelId)
+          ? settings.activeModelId
+          : profile.id,
+      },
+      { immediate: true },
+    );
   },
 
   removeModel: async (id) => {
     const settings = get().settings;
     if (settings.models.length <= 1) return;
     const models = settings.models.filter((m) => m.id !== id);
-    await get().setSettings({
-      models,
-      activeModelId: settings.activeModelId === id ? models[0].id : settings.activeModelId,
-    });
+    await get().setSettings(
+      {
+        models,
+        activeModelId: settings.activeModelId === id ? models[0].id : settings.activeModelId,
+      },
+      { immediate: true },
+    );
   },
 
   setActiveModel: async (id) => {
     const settings = get().settings;
     if (!settings.models.some((m) => m.id === id)) return;
-    await get().setSettings({ activeModelId: id });
+    await get().setSettings({ activeModelId: id }, { immediate: true });
   },
 
   setImageEnabled: async (enabled) => {
-    await get().setSettings({ imageEnabled: enabled });
+    await get().setSettings({ imageEnabled: enabled }, { immediate: true });
     if (enabled) {
       // 老空间里没有这条预设：打开开关时补进去，
       // 空间设置的「上下文」里就能直接看到并修改，而不是只靠装配时兜底。
@@ -471,33 +565,42 @@ export const useStore = create<Store>((set, get) => ({
     const imageModels = exists
       ? settings.imageModels.map((m) => (m.id === profile.id ? { ...profile } : m))
       : [...settings.imageModels, { ...profile }];
-    await get().setSettings({
-      imageModels,
-      activeImageModelId: imageModels.some((m) => m.id === settings.activeImageModelId)
-        ? settings.activeImageModelId
-        : profile.id,
-    });
+    await get().setSettings(
+      {
+        imageModels,
+        activeImageModelId: imageModels.some((m) => m.id === settings.activeImageModelId)
+          ? settings.activeImageModelId
+          : profile.id,
+      },
+      { immediate: true },
+    );
   },
 
   removeImageModel: async (id) => {
     const settings = get().settings;
     if (settings.imageModels.length <= 1) return;
     const imageModels = settings.imageModels.filter((m) => m.id !== id);
-    await get().setSettings({
-      imageModels,
-      activeImageModelId:
-        settings.activeImageModelId === id ? imageModels[0].id : settings.activeImageModelId,
-    });
+    await get().setSettings(
+      {
+        imageModels,
+        activeImageModelId:
+          settings.activeImageModelId === id ? imageModels[0].id : settings.activeImageModelId,
+      },
+      { immediate: true },
+    );
   },
 
   setActiveImageModel: async (id) => {
     const settings = get().settings;
     if (!settings.imageModels.some((m) => m.id === id)) return;
-    await get().setSettings({ activeImageModelId: id });
+    await get().setSettings({ activeImageModelId: id }, { immediate: true });
   },
 
   setImageWidget: async (geometry, options) => {
-    await get().setSettings({ imageWidget: geometry }, options);
+    await get().setSettings(
+      { imageWidget: geometry },
+      options?.persist === false ? { persist: false } : { persist: true, immediate: true },
+    );
   },
 
   focusImage: (messageId, imageId) => {
@@ -693,6 +796,8 @@ export const useStore = create<Store>((set, get) => ({
     }
 
     clearImageQueue();
+    // 切角色时作废仍在途的旧会话加载，别让旧会话的查询结果落进新角色
+    sessionSelectSeq += 1;
     set({
       activeSpaceId: character.spaceId,
       activeCharacterId: id,
@@ -717,7 +822,7 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   selectSession: async (id) => {
-    set({ activeSessionId: id });
+    const seq = ++sessionSelectSeq;
     // 换会话就丢掉排队中的生图：它们绑的是上一个会话的气泡
     clearImageQueue();
     const [messages, images, profiles] = await Promise.all([
@@ -725,8 +830,13 @@ export const useStore = create<Store>((set, get) => ({
       repo.listImages(id),
       repo.listProfiles(id),
     ]);
+    // 加载途中又点了别的会话 / 角色：这批结果已经过期，直接丢掉
+    if (seq !== sessionSelectSeq) return;
     const last = images[images.length - 1];
+    // 数据齐了再一起切：避免「标题先换、消息还是旧会话」的中间态，
+    // 也让消息列表按新会话的整体长度初始化窗口
     set({
+      activeSessionId: id,
       messages,
       profiles,
       images,
@@ -741,14 +851,19 @@ export const useStore = create<Store>((set, get) => ({
     if (!charId) return;
     const character = get().characters.find((c) => c.id === charId);
     if (!character) return;
+    sessionSelectSeq += 1;
     const session = await createSessionFor(character, get().settings.userName);
     clearImageQueue();
+    const [sessions, messages] = await Promise.all([
+      repo.listSessions(charId),
+      repo.listMessages(session.id),
+    ]);
     set({
-      sessions: await repo.listSessions(charId),
+      sessions,
       activeSpaceId: character.spaceId,
       activeCharacterId: charId,
       activeSessionId: session.id,
-      messages: await repo.listMessages(session.id),
+      messages,
       // 新会话从第 0 版（角色设定原文）开始，档案跟着这一段对话重新长
       profiles: [],
       images: [],
@@ -824,6 +939,7 @@ export const useStore = create<Store>((set, get) => ({
       return;
     }
     const next = characters.find((c) => c.spaceId === spaces[0]?.id) ?? characters[0];
+    sessionSelectSeq += 1;
     set({
       spaces,
       characters,
@@ -939,11 +1055,17 @@ export const useStore = create<Store>((set, get) => ({
     // 档案也跟着分支：分支点之前的版本一起带过去，之后各自演化
     await repo.copyProfiles(activeSessionId, session.id, countRounds(sliced));
 
+    sessionSelectSeq += 1;
+    const [sessions, newMessages, profiles] = await Promise.all([
+      repo.listSessions(activeCharacterId),
+      repo.listMessages(session.id),
+      repo.listProfiles(session.id),
+    ]);
     set({
-      sessions: await repo.listSessions(activeCharacterId),
+      sessions,
       activeSessionId: session.id,
-      messages: await repo.listMessages(session.id),
-      profiles: await repo.listProfiles(session.id),
+      messages: newMessages,
+      profiles,
       drawer: null,
     });
     get().toast({
@@ -968,10 +1090,15 @@ export const useStore = create<Store>((set, get) => ({
       if (!session) return;
       sessionId = session.id;
       clearImageQueue();
+      sessionSelectSeq += 1;
+      const [sessions, messages] = await Promise.all([
+        repo.listSessions(characterId),
+        repo.listMessages(sessionId),
+      ]);
       set({
         activeSessionId: sessionId,
-        sessions: await repo.listSessions(characterId),
-        messages: await repo.listMessages(sessionId),
+        sessions,
+        messages,
         profiles: [],
         images: [],
         imageView: null,
@@ -994,9 +1121,15 @@ export const useStore = create<Store>((set, get) => ({
     const space = state.spaces.find((s) => s.id === character?.spaceId);
     if (!character || !space) return;
 
-    const messages = await repo.listMessages(activeSessionId);
-    const index = messages.findIndex((m) => m.id === messageId);
-    if (index < 0) return;
+    // 内存里的消息已经是最新状态（所有写操作都会同步内存）：
+    // 不再为了找一个下标把整张 messages 表重读一遍；找不到时再回退查库
+    let messages = state.messages;
+    let index = messages.findIndex((m) => m.id === messageId);
+    if (index < 0) {
+      messages = await repo.listMessages(activeSessionId);
+      index = messages.findIndex((m) => m.id === messageId);
+      if (index < 0) return;
+    }
 
     // 生成目标：从这条消息开始重新生成，因此先截断它之后（含自身若是 assistant）的内容
     const target = messages[index];
@@ -1007,6 +1140,8 @@ export const useStore = create<Store>((set, get) => ({
      * 这样新回答是「另一版」而不是「另一条消息」，气泡底下才能来回切。
      */
     let carry: { id: string; createdAt: string; variants: MessageVariant[] } | null = null;
+    /** 截断后应当留在内存里的消息：本地切片即可，不再整表重读 */
+    let keptMessages: Message[];
 
     if (target.role === "user") {
       history = messages.slice(0, index);
@@ -1015,6 +1150,7 @@ export const useStore = create<Store>((set, get) => ({
       if (later) {
         await repo.truncateAfter(activeSessionId, target.id);
       }
+      keptMessages = messages.slice(0, index + 1);
     } else {
       const prevUser = [...messages.slice(0, index)].reverse().find((m) => m.role === "user");
       if (!prevUser) return;
@@ -1040,9 +1176,10 @@ export const useStore = create<Store>((set, get) => ({
       };
       // 连自身一起删掉，生成完再用同一个 id 写回
       await repo.deleteMessagesFrom(activeSessionId, target.id);
+      keptMessages = messages.slice(0, index);
     }
 
-    set({ messages: await repo.listMessages(activeSessionId) });
+    set({ messages: keptMessages });
 
     /**
      * 截断 / 重生成之后的图片对齐：
@@ -1071,8 +1208,10 @@ export const useStore = create<Store>((set, get) => ({
      * 所以截到「上一轮」为止：重新生成这一轮、它再聊完时自然会整理出新的一版。
      */
     const roundsLeft = countRounds(get().messages);
-    await repo.trimProfiles(activeSessionId, Math.max(0, roundsLeft - 1));
-    const profiles = await repo.listProfiles(activeSessionId);
+    const keepRound = Math.max(0, roundsLeft - 1);
+    await repo.trimProfiles(activeSessionId, keepRound);
+    // 版本表同样按内存里的副本过滤：刚删掉的那些不用再把整张 profiles 读回来
+    const profiles = get().profiles.filter((item) => item.round <= keepRound);
     set({ profiles });
 
     // 注入哪一版由「已经聊完几轮」决定：回头看旧消息、重新生成，都拿到当时那一版
@@ -1157,6 +1296,46 @@ export const useStore = create<Store>((set, get) => ({
     });
 
     /**
+     * 流式增量按帧合并：网关可能一秒吐几十个 chunk，store 每个都通知一次所有选择器、
+     * React 每个都排一次渲染很浪费。攒到下一帧再写，打字机本来就是按帧揭示的。
+     */
+    let latestBuffer = "";
+    let bufferedBuffer: string | null = null;
+    let bufferedReasoning: string | null = null;
+    let streamFrame = 0;
+    let streamLive = true;
+
+    const flushStreamFrame = () => {
+      streamFrame = 0;
+      if (!streamLive || (bufferedBuffer === null && bufferedReasoning === null)) return;
+      const patch: Partial<StreamState> = {};
+      if (bufferedBuffer !== null) {
+        patch.buffer = bufferedBuffer;
+        bufferedBuffer = null;
+      }
+      if (bufferedReasoning !== null) {
+        patch.reasoning = bufferedReasoning;
+        bufferedReasoning = null;
+      }
+      set((s) => (s.stream.running ? { stream: { ...s.stream, ...patch } } : {}));
+    };
+
+    const scheduleStreamFrame = () => {
+      if (streamFrame || !streamLive) return;
+      streamFrame = requestAnimationFrame(flushStreamFrame);
+    };
+
+    const closeStreamFrames = () => {
+      streamLive = false;
+      if (streamFrame) {
+        cancelAnimationFrame(streamFrame);
+        streamFrame = 0;
+      }
+      bufferedBuffer = null;
+      bufferedReasoning = null;
+    };
+
+    /**
      * 流式途中就抓生图 JSON：提示词一旦完整闭合就把图放出去，
      * 不等整条回复写完 —— 模型后半段还要打的字，跟画图并行跑。
      *
@@ -1182,6 +1361,7 @@ export const useStore = create<Store>((set, get) => ({
     };
 
     const finish = async (content: string, status: Message["status"], meta: Message["meta"]) => {
+      closeStreamFrames();
       const reasoningText = reasoning.trim();
       const reasoningMs = reasoningStartedAt
         ? Math.max(0, (reasoningEndedAt || Date.now()) - reasoningStartedAt)
@@ -1252,7 +1432,14 @@ export const useStore = create<Store>((set, get) => ({
       }
       // 重新生成时先删后插，消息行直到这一刻才存在：孤儿图在这里清才安全
       if (carry) void repo.pruneImages(activeSessionId);
-      set({ sessions: await repo.listSessions(activeCharacterId) });
+      // 会话列表在后台刷新：别让一次 listSessions 往返挡住落定后的收尾
+      // 或档案整理；角色已切走时不要把旧角色的会话列表写回来。
+      void repo
+        .listSessions(activeCharacterId)
+        .then((nextSessions) => {
+          if (get().activeCharacterId === activeCharacterId) set({ sessions: nextSessions });
+        })
+        .catch(() => undefined);
       // 踩到整理间隔就整理一版档案：不 await —— 回复已经上屏，别让用户等这一步。
       // 只认 done：中途停下的那半轮不算聊完，别拿它去合并档案
       if (status === "done") void get().runProfile();
@@ -1275,14 +1462,17 @@ export const useStore = create<Store>((set, get) => ({
           onEvent: (event: WorkflowRunEvent) => {
             if (event.kind === "delta") {
               noteReply();
-              set((s) => ({ stream: { ...s.stream, buffer: event.message } }));
+              latestBuffer = event.message;
+              bufferedBuffer = event.message;
+              scheduleStreamFrame();
               maybeEarlyGenerate(event.message);
             } else if (event.kind === "reasoning") {
               // 每个模型节点各自一段：后一个节点的推理接在前一段后面，不互相覆盖
               const key = event.nodeId ?? event.nodeTitle ?? "llm";
               reasoningByNode.set(key, event.message);
               noteReasoning(event.message, key);
-              set((s) => ({ stream: { ...s.stream, reasoning } }));
+              bufferedReasoning = reasoning;
+              scheduleStreamFrame();
             } else if (event.kind === "log" || event.kind === "error") {
               set((s) => ({
                 stream: {
@@ -1329,12 +1519,15 @@ export const useStore = create<Store>((set, get) => ({
           signal: abortController.signal,
           onDelta: (_delta, full) => {
             noteReply();
-            set((s) => ({ stream: { ...s.stream, buffer: full } }));
+            latestBuffer = full;
+            bufferedBuffer = full;
+            scheduleStreamFrame();
             maybeEarlyGenerate(full);
           },
           onReasoning: (_delta, full) => {
             noteReasoning(full);
-            set((s) => ({ stream: { ...s.stream, reasoning } }));
+            bufferedReasoning = reasoning;
+            scheduleStreamFrame();
           },
         });
         await finish(response.content, response.aborted ? "stopped" : "done", {
@@ -1345,7 +1538,7 @@ export const useStore = create<Store>((set, get) => ({
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (abortController?.signal.aborted) {
-        const partial = get().stream.buffer;
+        const partial = latestBuffer;
         await finish(partial, "stopped", { model: modelName, durationMs: Date.now() - startedAt });
       } else {
         await finish(`请求失败：${message}`, "error", {
@@ -1356,6 +1549,7 @@ export const useStore = create<Store>((set, get) => ({
         get().toast({ title: "生成失败", description: message, variant: "error" });
       }
     } finally {
+      closeStreamFrames();
       abortController = null;
       set((s) => (s.stream.running ? { stream: emptyStream } : {}));
     }
@@ -1391,7 +1585,17 @@ export const useStore = create<Store>((set, get) => ({
 
     await repo.updateMessage(messageId, { content, meta: { edited: true } });
     await repo.truncateAfter(sessionId, messageId);
-    set({ messages: await repo.listMessages(sessionId) });
+    // 本地截断并改文案，省掉一次整表重读；随后 regenerate 直接从内存里取目标
+    const editedIndex = state.messages.findIndex((m) => m.id === messageId);
+    if (editedIndex >= 0) {
+      set({
+        messages: state.messages.slice(0, editedIndex + 1).map((m) =>
+          m.id === messageId ? { ...m, content, meta: { edited: true } } : m,
+        ),
+      });
+    } else {
+      set({ messages: await repo.listMessages(sessionId) });
+    }
     await get().regenerate(messageId);
   },
 
@@ -1488,9 +1692,15 @@ export const useStore = create<Store>((set, get) => ({
     }
   },
 
-  exportData: () => repo.exportAll(),
+  exportData: async () => {
+    // 防抖窗口里的设置先落库，导出的才是当前看到的这一份
+    await flushPendingSettings().catch(() => undefined);
+    return repo.exportAll();
+  },
 
   importData: async (data) => {
+    // 先让前面还在排队的设置写完成，否则会在导入覆盖之后又写回旧值
+    await flushPendingSettings().catch(() => undefined);
     await repo.importAll(data);
     let spaces = await repo.listSpaces();
     const characters = await repo.listCharacters();
@@ -1498,8 +1708,9 @@ export const useStore = create<Store>((set, get) => ({
     if (get().settings.imageEnabled) {
       spaces = (await withImageDirective(spaces)) ?? spaces;
     }
-    // 备份里的正文可能还带着生图 JSON，导入后就地清一遍
-    await stripLegacyImageJson().catch(() => undefined);
+    // 备份里的正文可能还带着生图 JSON，导入后强制就地清一遍
+    await stripLegacyImageJson(true).catch(() => undefined);
+    sessionSelectSeq += 1;
     set({
       spaces,
       characters,
@@ -1526,6 +1737,7 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   clearAll: async () => {
+    await flushPendingSettings().catch(() => undefined);
     await repo.clearAllData();
     for (const seed of SEED_SPACES) {
       const created = await repo.createSpace(seed.space, seed.characters[0]);
@@ -1535,6 +1747,7 @@ export const useStore = create<Store>((set, get) => ({
     }
     const spaces = await repo.listSpaces();
     const characters = await repo.listCharacters();
+    sessionSelectSeq += 1;
     set({
       spaces,
       characters,

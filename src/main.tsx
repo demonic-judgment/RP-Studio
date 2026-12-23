@@ -31,3 +31,13 @@ createRoot(document.getElementById("root")!).render(
     </ErrorBoundary>
   </StrictMode>,
 );
+
+// 生产构建的 Service Worker：预缓存外壳 + /assets/* cache-first，二次访问与离线可用。
+// dev 不注册（既没有 sw.js，也不该让开发时的模块缓存被 SW 接管）。
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  const register = () => {
+    void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+  };
+  if (document.readyState === "complete") register();
+  else window.addEventListener("load", register, { once: true });
+}

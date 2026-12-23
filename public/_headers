@@ -22,3 +22,7 @@
 
 /favicon.svg
   Cache-Control: public, max-age=86400
+
+# Service Worker 脚本本身也要每次校验，部署新版本才能及时更新
+/sw.js
+  Cache-Control: no-cache

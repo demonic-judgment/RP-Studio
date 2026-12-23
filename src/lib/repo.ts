@@ -500,7 +500,7 @@ export async function listMessages(sessionId: string): Promise<Message[]> {
  */
 export async function listJsonSuspectMessages(): Promise<Message[]> {
   const { rows } = await getDb().query<MessageRow>(
-    "select * from messages where content like '%{%' order by created_at asc",
+    "select * from messages where role = 'assistant' and content like '%{%' order by created_at asc",
   );
   return rows.map(mapMessage);
 }

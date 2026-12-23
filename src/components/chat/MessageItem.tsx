@@ -1,5 +1,4 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
 import {
   Check,
   ChevronLeft,
@@ -145,12 +144,7 @@ function MessageItemBase({
 
   if (isUser) {
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 6 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-        className="group flex flex-col items-end gap-1.5"
-      >
+      <div className="group msg-enter flex flex-col items-end gap-1.5">
         {editing ? (
           <EditCard
             initial={message.content}
@@ -170,7 +164,7 @@ function MessageItemBase({
             <div className="flex h-6 items-center pr-0.5">{userActions}</div>
           </>
         )}
-      </motion.div>
+      </div>
     );
   }
 
@@ -208,12 +202,7 @@ function MessageItemBase({
   // 不是「换个说法重答」。想重答走操作条里的重新生成。
   if (editing) {
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 6 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-        className="group"
-      >
+      <div className="group msg-enter">
         {replyHeader}
         <EditCard
           initial={message.content}
@@ -224,7 +213,7 @@ function MessageItemBase({
             setEditing(false);
           }}
         />
-      </motion.div>
+      </div>
     );
   }
 
@@ -234,12 +223,7 @@ function MessageItemBase({
    */
   if (!display && (extracted.prompt || message.meta.imagePrompt)) {
     return (
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.24 }}
-        className="group flex items-center gap-2 text-[11.5px] text-fg-subtle"
-      >
+      <div className="group msg-enter flex items-center gap-2 text-[11.5px] text-fg-subtle">
         {avatarNode}
         <ImageIcon size={12} className="shrink-0 text-primary/70" />
         <span>画面已更新</span>
@@ -295,17 +279,12 @@ function MessageItemBase({
             </IconButton>
           </div>
         )}
-      </motion.div>
+      </div>
     );
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-      className="group"
-    >
+    <div className="group msg-enter">
       {/* 头像与名字并列一行，正文从容器左缘起排：不再为头像单开一列，
           回复面就能左右铺满整列宽度（原来是 32px 头像 + 12px 间距的左缩进）。 */}
       {replyHeader}
@@ -398,7 +377,7 @@ function MessageItemBase({
           </IconButton>
         </div>
       )}
-    </motion.div>
+    </div>
   );
 }
 
