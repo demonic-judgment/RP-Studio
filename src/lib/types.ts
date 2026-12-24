@@ -405,6 +405,8 @@ export interface AppSettings {
   userName: string;
   /** 未设置时走默认的强调色光斑背景 */
   background?: BackgroundConfig;
+  /** 桌面端常驻侧边栏宽度（px），未设置时走默认值 */
+  sidebarWidth?: number;
   /** 模型档案列表，至少一条 */
   models: ModelProfile[];
   /** 当前激活档案的 id */

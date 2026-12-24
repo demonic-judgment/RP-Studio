@@ -16,8 +16,8 @@ import { Modal } from "../ui/Modal";
 
 /** 聊天正文列的宽度上限，和 MessageList 里那个 max-w-[760px] 保持一致 */
 const THREAD_MAX = 760;
-/** 桌面端左侧边栏宽度，和 Sidebar 的 w-[304px] 保持一致 */
-const SIDEBAR_WIDTH = 304;
+/** 桌面端左侧边栏默认宽度，和 Sidebar 的 DEFAULT_SIDEBAR_WIDTH 保持一致 */
+const DEFAULT_SIDEBAR_WIDTH = 304;
 const MIN_WIDTH = 180;
 /** 画面是 1:1 方图：高度恒等于宽度，缩放只改一个数 */
 const ASPECT = 1;
@@ -51,7 +51,10 @@ function clampBox(
  * 再被 max-w-760 卡住。
  */
 function fallbackThreadWidth(): number {
-  const sidebar = window.innerWidth >= 1024 ? SIDEBAR_WIDTH : 0;
+  const sidebar =
+    window.innerWidth >= 1024
+      ? (useStore.getState().settings.sidebarWidth ?? DEFAULT_SIDEBAR_WIDTH)
+      : 0;
   const padding = window.innerWidth < 640 ? 32 : 48;
   return Math.min(window.innerWidth - sidebar - padding, THREAD_MAX);
 }

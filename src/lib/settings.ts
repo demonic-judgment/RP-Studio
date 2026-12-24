@@ -26,6 +26,24 @@ const PARAM_DEFAULTS = {
 export const DEFAULT_PARAMS = JSON.stringify(PARAM_DEFAULTS, null, 2);
 export const DEFAULT_ENDPOINT = "https://api.openai.com/v1/chat/completions";
 
+/** 桌面端侧边栏宽度：默认 304，可拖到 240-520，且至少给聊天区留 360px */
+export const DEFAULT_SIDEBAR_WIDTH = 304;
+export const MIN_SIDEBAR_WIDTH = 240;
+export const MAX_SIDEBAR_WIDTH = 520;
+const CHAT_MIN_WIDTH = 360;
+
+export function clampSidebarWidth(
+  value: unknown,
+  viewportWidth = typeof window === "undefined" ? 0 : window.innerWidth,
+): number {
+  const n = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : DEFAULT_SIDEBAR_WIDTH;
+  const max =
+    viewportWidth > 0
+      ? Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, viewportWidth - CHAT_MIN_WIDTH))
+      : MAX_SIDEBAR_WIDTH;
+  return Math.min(max, Math.max(MIN_SIDEBAR_WIDTH, n));
+}
+
 /** 只做规范化：补协议、去尾斜杠。路径不做任何拼接，endpoint 由用户完整填写 */
 export function normalizeEndpoint(url: string): string {
   let u = url.trim().replace(/\/+$/, "");
@@ -330,9 +348,11 @@ export function normalizeSettings(raw: unknown): AppSettings {
   const rawImageBlocks = input.imagePromptBlocks;
   const rawImageWidget = input.imageWidget;
   const rawImageEnabled = input.imageEnabled;
+  const rawSidebarWidth = (input as { sidebarWidth?: unknown }).sidebarWidth;
   const rest: Partial<AppSettings> & { model?: Partial<ModelProfile>; stream?: boolean } = { ...input };
   delete rest.model;
   delete rest.stream;
+  delete rest.sidebarWidth;
   delete rest.models;
   delete rest.activeModelId;
   delete rest.imageModels;
@@ -401,6 +421,7 @@ export function normalizeSettings(raw: unknown): AppSettings {
     models,
     activeModelId,
     background,
+    sidebarWidth: clampSidebarWidth(rawSidebarWidth),
     imageEnabled: rawImageEnabled === true,
     imageModels,
     activeImageModelId,
