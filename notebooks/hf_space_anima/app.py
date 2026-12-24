@@ -56,6 +56,7 @@ import base64  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
+import secrets  # noqa: E402
 import struct  # noqa: E402
 import time  # noqa: E402
 import traceback  # noqa: E402
@@ -670,6 +671,17 @@ def _noop_progress(iterable):
     return iterable
 
 
+# 显式挑随机种子，**不能**把 seed=None 交给 pipeline 用全局 RNG：
+# ZeroGPU 每次调用都从同一份 fork 快照起 worker，torch 的全局 CPU RNG 状态会被复原，
+# 于是 seed=None 每次抽到同一串噪声 —— 接口就被投诉「每次出同一张图」。
+# 这里走 secrets（系统熵），再显式传 int 给 pipeline，跨进程/跨调用都不会重复。
+SEED_SPACE = 2**31 - 1
+
+
+def _random_seed() -> int:
+    return secrets.randbelow(SEED_SPACE)
+
+
 # ---------------------------------------------------------------- 图生图
 # 走参考适配器，不是像素级 img2img：参考图不进 latent 初始化，只作为额外的 K/V 进 attention，
 # 所以构图和姿势仍然跟着提示词走，脸、发型、服装、画风从参考图里来。
@@ -839,12 +851,14 @@ def generate(
     sigma_shift = kwargs.get("sigma_shift")
     sigma_shift = float(sigma_shift) if sigma_shift else None
 
-    seed_val: int | None = None
+    seed_val: int
     try:
         if seed is not None and int(seed) >= 0:
             seed_val = int(seed)
+        else:
+            seed_val = _random_seed()
     except (TypeError, ValueError):
-        seed_val = None
+        seed_val = _random_seed()
 
     if ref_image is not None:
         guidance = _default_ref_guidance(steps, cfg_value) if ref_guidance is None else float(ref_guidance)
@@ -877,8 +891,8 @@ def generate(
             cfg_scale=cfg_value,
             height=height,
             width=width,
-            # 每张自己挑种子，n>1 时不会出同一张图。
-            seed=None if seed_val is None else seed_val + i,
+            # 每张自己挑种子，n>1 时不会出同一张图；seed_val 一定已经显式随机过。
+            seed=seed_val + i,
             num_inference_steps=steps,
             sigma_shift=sigma_shift,
             progress_bar_cmd=_noop_progress,
@@ -894,6 +908,7 @@ def generate(
         "cfg": cfg_value,
         "size": f"{width}x{height}",
         "n": count,
+        "seed": seed_val,
         "diffusion": Path(_ASSETS["diffusion"]).name if _ASSETS.get("diffusion") else None,
         "lora": _BOOT.get("lora", {}).get("file") if FUSE_LORA else None,
     }
@@ -908,7 +923,7 @@ def _generate_edit(
     cfg: float,
     width: int,
     height: int,
-    seed_val: int | None,
+    seed_val: int,
     count: int,
     ref_image: Any,
     ref_guidance: float,
@@ -947,7 +962,7 @@ def _generate_edit(
                 cfg=cfg,
                 width=width,
                 height=height,
-                seed=None if seed_val is None else seed_val + i,
+                seed=seed_val + i,
                 ref_latent=ref_latent,
                 ref_guidance=ref_guidance,
                 ref_end=ref_end,
@@ -968,6 +983,7 @@ def _generate_edit(
         "cfg": cfg,
         "size": f"{width}x{height}",
         "n": count,
+        "seed": seed_val,
         "ref_guidance": ref_guidance,
         "ref_end": ref_end,
         "ref_megapixels": ref_megapixels,
