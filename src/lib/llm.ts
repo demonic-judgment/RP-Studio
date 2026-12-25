@@ -1,5 +1,5 @@
-import type { ChatMessage, ModelConfig } from "./types";
-import { normalizeEndpoint } from "./settings";
+import type { ChatMessage, ModelConfig, ReasoningPassback } from "./types";
+import { normalizeEndpoint, reasoningPassbackOf } from "./settings";
 import { safeJsonParse } from "./utils";
 
 export interface ChatRequest {
@@ -39,22 +39,45 @@ interface CompletionChunk {
   error?: { message?: string };
 }
 
-type BuiltBody =
+export type BuiltBody =
   | { ok: true; body: Record<string, unknown>; model: string; stream: boolean }
   | { ok: false; error: string };
 
 /**
- * 参数 JSON 整体就是请求体：model / stream / temperature / top_p 等原样透传，
- * 应用只注入 messages，并给 stream 补上缺省 true（渲染侧恒为流式）。
+ * 内部消息 → 发给上游的 message 对象。
+ *
+ * `reasoning` 是应用自己的字段（历史里的思维链，来自 `meta.reasoning`），不能原样进请求体：
+ * 只有模型档案打开了回传，才把它按选定的字段名（reasoning_content / reasoning）挂在
+ * assistant 消息上；其余情况一律剥掉，保证发出去的是标准 `{ role, content }`。
  */
-function buildBody(config: ModelConfig, messages: ChatMessage[]): BuiltBody {
+function wireMessage(message: ChatMessage, passback: ReasoningPassback): Record<string, unknown> {
+  const wire: Record<string, unknown> = { role: message.role, content: message.content };
+  const reasoning = typeof message.reasoning === "string" ? message.reasoning : "";
+  if (passback !== "off" && message.role === "assistant" && reasoning.trim()) {
+    wire[passback] = reasoning;
+  }
+  return wire;
+}
+
+/**
+ * 参数 JSON 整体就是请求体：model / stream / temperature / top_p 等原样透传，
+ * 应用只注入 messages（并把内部字段 reasoning 按档案换成回传字段 / 剥掉），
+ * 并给 stream 补上缺省 true（渲染侧恒为流式）。
+ */
+export function buildBody(config: ModelConfig, messages: ChatMessage[]): BuiltBody {
   const parsed = safeJsonParse<Record<string, unknown>>(config.params || "{}");
   if (!parsed.ok) return { ok: false, error: `额外参数不是合法 JSON：${parsed.error}` };
   const extra = parsed.value && typeof parsed.value === "object" ? parsed.value : {};
   const model = typeof extra.model === "string" ? extra.model.trim() : "";
   if (!model) return { ok: false, error: "额外参数里缺少 model，无法发起请求" };
   const stream = extra.stream !== false;
-  return { ok: true, body: { ...extra, stream, messages }, model, stream };
+  const passback = reasoningPassbackOf(config);
+  return {
+    ok: true,
+    body: { ...extra, stream, messages: messages.map((m) => wireMessage(m, passback)) },
+    model,
+    stream,
+  };
 }
 
 export async function chatCompletion({

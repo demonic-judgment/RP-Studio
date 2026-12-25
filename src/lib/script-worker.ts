@@ -8,7 +8,7 @@
 export interface WorkerScriptMessage {
   code: string;
   ctx: {
-    messages: { role: string; content: string }[];
+    messages: { role: string; content: string; reasoning?: string }[];
     input: string;
     vars: Record<string, string>;
     character: { name: string; systemPrompt: string };
@@ -20,7 +20,7 @@ export interface WorkerResultMessage {
   type: "result" | "log";
   ok?: boolean;
   text?: string;
-  messages?: { role: string; content: string }[];
+  messages?: { role: string; content: string; reasoning?: string }[];
   logs?: string[];
   error?: string;
   line?: string;
@@ -67,7 +67,7 @@ self.onmessage = async (event: MessageEvent<WorkerScriptMessage>) => {
     const raw = await fn(ctx, log, warn, error, ctx.vars);
 
     let text = "";
-    let messages: { role: string; content: string }[] | undefined;
+    let messages: { role: string; content: string; reasoning?: string }[] | undefined;
 
     if (typeof raw === "string") {
       text = raw;
@@ -80,13 +80,19 @@ self.onmessage = async (event: MessageEvent<WorkerScriptMessage>) => {
       if (Array.isArray(obj.messages)) {
         messages = obj.messages
           .filter(
-            (m): m is { role: string; content: string } =>
+            (m): m is { role: string; content: string; reasoning?: unknown } =>
               !!m &&
               typeof m === "object" &&
               ["system", "user", "assistant"].includes(String((m as { role?: unknown }).role)) &&
               typeof (m as { content?: unknown }).content === "string",
           )
-          .map((m) => ({ role: m.role, content: m.content }));
+          .map((m) => {
+            // 推理原文是可选透传字段：脚本没动它就原样回来了，动了也认（后面仍由 llm.ts 按档案决定发不发）
+            const reasoning = typeof m.reasoning === "string" ? m.reasoning : "";
+            return reasoning
+              ? { role: m.role, content: m.content, reasoning }
+              : { role: m.role, content: m.content };
+          });
       }
     }
 

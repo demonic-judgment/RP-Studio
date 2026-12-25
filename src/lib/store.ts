@@ -39,6 +39,7 @@ import {
   activeImageProfile,
   normalizeSettings,
   paramModel,
+  reasoningPassbackEnabled,
   resolveModelConfig,
 } from "./settings";
 import { assembleImagePrompt, extractImagePrompt } from "./image-prompt";
@@ -1218,6 +1219,10 @@ export const useStore = create<Store>((set, get) => ({
     const rounds = countRounds(history);
     const snapshot = pickProfile(profiles, rounds);
 
+    // 模型档案在这里就取出来：装配时要按它的「思维链回传」开关决定历史里带不带推理原文
+    const model = resolveModelConfig(state.settings);
+    const modelName = paramModel(model.params);
+
     const assembled = assembleContext({
       space,
       character: { ...character, profile: snapshot?.content ?? "" },
@@ -1225,6 +1230,7 @@ export const useStore = create<Store>((set, get) => ({
       input,
       userName: state.settings.userName,
       imageEnabled: state.settings.imageEnabled,
+      echoReasoning: reasoningPassbackEnabled(model),
     });
 
     // 空间前置脚本：可改写装配后的消息栈
@@ -1258,8 +1264,6 @@ export const useStore = create<Store>((set, get) => ({
       }
     }
 
-    const model = resolveModelConfig(state.settings);
-    const modelName = paramModel(model.params);
     abortController = new AbortController();
     const startedAt = Date.now();
     const mode: StreamState["mode"] = space.workflow?.enabled ? "workflow" : "chat";

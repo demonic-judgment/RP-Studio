@@ -32,7 +32,7 @@ import type {
 import { createNode, NODE_META, runWorkflow, validateWorkflow } from "../../lib/workflow";
 import { assembleContext } from "../../lib/context";
 import { useStore } from "../../lib/store";
-import { activeProfile, paramModel, resolveModelConfig } from "../../lib/settings";
+import { activeProfile, paramModel, reasoningPassbackEnabled, resolveModelConfig } from "../../lib/settings";
 import { safeJsonParse, uid } from "../../lib/utils";
 import { Button, IconButton } from "../ui/Button";
 import { Segmented } from "../ui/Tabs";
@@ -207,6 +207,7 @@ export function WorkflowEditor({
     setRunning(true);
     setRunLogs([]);
     setRunResult(null);
+    const model = resolveModelConfig(settings);
     const assembled = assembleContext({
       space,
       character,
@@ -214,8 +215,8 @@ export function WorkflowEditor({
       input: testInput,
       userName,
       imageEnabled: settings.imageEnabled,
+      echoReasoning: reasoningPassbackEnabled(model),
     });
-    const model = resolveModelConfig(settings);
     const result = await runWorkflow({
       workflow: graph,
       character,

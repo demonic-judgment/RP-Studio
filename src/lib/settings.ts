@@ -7,6 +7,7 @@ import type {
   ImageWidgetGeometry,
   ModelConfig,
   ModelProfile,
+  ReasoningPassback,
 } from "./types";
 import { safeJsonParse, uid } from "./utils";
 import { upgradeImageDirective } from "./context";
@@ -97,6 +98,25 @@ function normalizeParams(raw: string | undefined, legacyModel?: string): string 
   return JSON.stringify(value, null, 2);
 }
 
+/** 思维链回传字段名归一化：只认两个已知字段名，其余（缺省、手改坏的值）一律当不回传 */
+export function normalizeReasoningPassback(value: unknown): ReasoningPassback {
+  return value === "reasoning_content" || value === "reasoning" ? value : "off";
+}
+
+/** 一条档案（或解析后的生效配置）的回传字段名，直接可用作请求体键名；不回传时是 `off` */
+export function reasoningPassbackOf(
+  config?: Pick<ModelConfig, "reasoningPassback"> | null,
+): ReasoningPassback {
+  return normalizeReasoningPassback(config?.reasoningPassback);
+}
+
+/** 当前这条配置是否打开了思维链回传 */
+export function reasoningPassbackEnabled(
+  config?: Pick<ModelConfig, "reasoningPassback"> | null,
+): boolean {
+  return reasoningPassbackOf(config) !== "off";
+}
+
 /** 新建一条模型档案，缺省值按 OpenAI 兼容接口给 */
 export function createProfile(
   patch: Partial<ModelProfile> & { baseUrl?: string; model?: string } = {},
@@ -114,6 +134,8 @@ export function createProfile(
     endpoint: normalizeEndpoint(rawEndpoint) || DEFAULT_ENDPOINT,
     apiKey: typeof patch.apiKey === "string" ? patch.apiKey : "",
     params,
+    // 旧档案没有这个字段：默认不回传，别让升级后发出去的请求多出未知字段
+    reasoningPassback: normalizeReasoningPassback(patch.reasoningPassback),
   };
 }
 
@@ -460,5 +482,6 @@ export function resolveModelConfig(settings: AppSettings): ModelConfig {
     endpoint: base.endpoint,
     apiKey: base.apiKey,
     params: base.params,
+    reasoningPassback: normalizeReasoningPassback(base.reasoningPassback),
   };
 }

@@ -192,8 +192,22 @@ export function assembleContext(params: {
   userName?: string;
   /** 图生图开关：关着时「生图 JSON 预设」不进入上下文 */
   imageEnabled?: boolean;
+  /**
+   * 思维链回传开关（来自当前模型档案）：开着时，历史里的 assistant 消息会带上
+   * `reasoning`（推理原文）并计入 token 估算；关着时装配结果里只有 role / content，
+   * 与真正发出去的请求一致。
+   */
+  echoReasoning?: boolean;
 }): AssembledContext {
-  const { space, character, history, input, userName = "你", imageEnabled = false } = params;
+  const {
+    space,
+    character,
+    history,
+    input,
+    userName = "你",
+    imageEnabled = false,
+    echoReasoning = false,
+  } = params;
   const blocks = space.contextBlocks ?? [];
   const charVars = { char: character.name, user: userName };
 
@@ -297,10 +311,16 @@ export function assembleContext(params: {
       }
       case "history": {
         // 先按下标切片再映射：默认只取最近十几条，长会话里不必为整个历史每轮建一份新对象
-        const slice = sliceHistory(history, block.from, block.to).map((m) => ({
-          role: m.role,
-          content: m.content,
-        }));
+        const slice = sliceHistory(history, block.from, block.to).map((m) => {
+          const out: ChatMessage = { role: m.role, content: m.content };
+          // 思维链回传：只取 assistant 的推理原文，挂在内部字段 `reasoning` 上；
+          // 用哪个字段名发出去、发不发由 llm.ts 按模型档案决定
+          if (echoReasoning && m.role === "assistant") {
+            const reasoning = historyReasoningOf(m);
+            if (reasoning) out.reasoning = reasoning;
+          }
+          return out;
+        });
         messages.push(...slice);
         trace.push({
           blockId: block.id,
@@ -343,21 +363,43 @@ export function assembleContext(params: {
   }
 
   const merged = mergeAdjacent(messages);
-  const tokens = merged.reduce((sum, m) => sum + estimateTokens(m.content) + 4, 0);
+  const tokens = merged.reduce(
+    (sum, m) =>
+      sum + estimateTokens(m.content) + (m.reasoning ? estimateTokens(m.reasoning) : 0) + 4,
+    0,
+  );
   return { messages: merged, trace, tokens };
+}
+
+/**
+ * 历史消息里的推理原文：库里的 Message 存在 `meta.reasoning`（随版本切换同步），
+ * 已经装配过的 ChatMessage 直接带在 `reasoning` 上。
+ */
+function historyReasoningOf(message: Message | ChatMessage): string {
+  const raw = "meta" in message ? message.meta?.reasoning : message.reasoning;
+  return typeof raw === "string" && raw.trim() ? raw : "";
 }
 
 /**
  * 相邻同 role 直接连成一条（空行分隔）。
  * 多块 system、历史里被删掉一半的连续 user，都会冒出同 role 相邻；
  * 很多接口要求 user / assistant 严格交替，这里统一兜住。
+ * 合并两条 assistant 时推理原文按同样顺序拼起来，不能只留一条（回传会比原来少半段思考）。
  */
 function mergeAdjacent(messages: ChatMessage[]): ChatMessage[] {
   const out: ChatMessage[] = [];
   for (const msg of messages) {
     const prev = out[out.length - 1];
     if (prev && prev.role === msg.role) {
-      out[out.length - 1] = { role: prev.role, content: `${prev.content}\n\n${msg.content}` };
+      const merged: ChatMessage = {
+        role: prev.role,
+        content: `${prev.content}\n\n${msg.content}`,
+      };
+      const reasoning = [prev.reasoning, msg.reasoning].filter(
+        (part): part is string => typeof part === "string" && part.trim().length > 0,
+      );
+      if (reasoning.length) merged.reasoning = reasoning.join("\n\n");
+      out[out.length - 1] = merged;
     } else {
       out.push({ ...msg });
     }

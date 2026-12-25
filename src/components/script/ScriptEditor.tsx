@@ -30,6 +30,7 @@ export function ScriptEditor({
   messages,
   userName,
   imageEnabled,
+  echoReasoning = false,
   timeoutMs,
   minHeight = 220,
 }: {
@@ -41,6 +42,8 @@ export function ScriptEditor({
   messages: Message[];
   userName: string;
   imageEnabled?: boolean;
+  /** 当前模型档案是否打开思维链回传：试运行的 ctx.messages 与正式请求带同样的推理原文 */
+  echoReasoning?: boolean;
   timeoutMs: number;
   minHeight?: number;
 }) {
@@ -60,6 +63,7 @@ export function ScriptEditor({
       input: testInput,
       userName,
       imageEnabled,
+      echoReasoning,
     });
     const output = await runScript(
       code,

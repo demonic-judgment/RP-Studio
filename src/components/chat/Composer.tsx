@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useRef } from "react";
 import { Sparkles } from "lucide-react";
 import { useStore } from "../../lib/store";
+import { reasoningPassbackEnabled, resolveModelConfig } from "../../lib/settings";
 import type { Character, Space } from "../../lib/types";
 import { estimateTokens } from "../../lib/utils";
 import { assembleContext } from "../../lib/context";
@@ -24,6 +25,8 @@ function TokenEstimate({
   imageEnabled: boolean;
 }) {
   const messages = useStore((s) => s.messages);
+  // 打开了思维链回传时，历史里 assistant 的推理原文也会进请求，估算要把它算上
+  const echoReasoning = useStore((s) => reasoningPassbackEnabled(resolveModelConfig(s.settings)));
   const tokens = useMemo(() => {
     try {
       return assembleContext({
@@ -33,11 +36,12 @@ function TokenEstimate({
         input,
         userName,
         imageEnabled,
+        echoReasoning,
       }).tokens;
     } catch {
       return estimateTokens(input);
     }
-  }, [space, character, messages, input, userName, imageEnabled]);
+  }, [space, character, messages, input, userName, imageEnabled, echoReasoning]);
 
   if (tokens <= 0) return null;
   return (

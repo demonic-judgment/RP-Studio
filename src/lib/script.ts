@@ -110,7 +110,12 @@ export function runScript(
     worker.postMessage({
       code,
       ctx: {
-        messages: ctx.messages.map((m) => ({ role: m.role, content: m.content })),
+        // 推理原文一起带进沙箱：脚本整条透传消息栈时，思维链回传才不会在脚本这一步被剥掉
+        messages: ctx.messages.map((m) => ({
+          role: m.role,
+          content: m.content,
+          ...(m.reasoning ? { reasoning: m.reasoning } : {}),
+        })),
         input: ctx.input,
         vars: ctx.vars,
         character: {

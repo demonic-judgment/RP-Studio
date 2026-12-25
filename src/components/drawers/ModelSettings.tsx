@@ -10,12 +10,13 @@ import {
   looksLikeBaseUrl,
   normalizeEndpoint,
   paramModel,
+  reasoningPassbackOf,
 } from "../../lib/settings";
 import { chatCompletion } from "../../lib/llm";
 import { cn, safeJsonParse } from "../../lib/utils";
-import type { ModelProfile } from "../../lib/types";
+import type { ModelProfile, ReasoningPassback } from "../../lib/types";
 import { Button, IconButton } from "../ui/Button";
-import { Field, Input, Textarea } from "../ui/Form";
+import { Field, Input, Select, Textarea } from "../ui/Form";
 import { Modal } from "../ui/Modal";
 import { Pill } from "../ui/Tabs";
 
@@ -53,6 +54,7 @@ export function ModelSettings() {
   const dirty = !!draft && JSON.stringify(draft) !== baseline;
   const paramsCheck = safeJsonParse<Record<string, unknown>>(draft?.params ?? "{}");
   const draftModel = paramModel(draft?.params ?? "");
+  const draftPassback = reasoningPassbackOf(draft);
   /** 参数合法但没填 model：请求必失败，按错误处理 */
   const paramsError = !paramsCheck.ok
     ? `JSON 无效：${paramsCheck.error}`
@@ -201,6 +203,7 @@ export function ModelSettings() {
                   </span>
                   <span className="mt-0.5 block truncate text-[11px] text-fg-subtle">
                     {model || "缺 model"} · {endpointHost(profile)}
+                    {reasoningPassbackOf(profile) !== "off" ? " · 回传思维链" : ""}
                   </span>
                 </span>
               </button>
@@ -347,6 +350,28 @@ export function ModelSettings() {
                 spellCheck={false}
                 className="min-h-[180px] font-mono text-[12px] leading-relaxed"
               />
+            </Field>
+
+            <Field
+              label="思维链回传"
+              hint={
+                draftPassback === "off"
+                  ? "默认不回传。OpenAI 官方等严格校验字段的接口收到未知字段会直接报 400，确认服务商支持再开。"
+                  : draftPassback === "reasoning_content"
+                    ? "历史回复里的思维链会以 reasoning_content 字段随请求发回上游（DeepSeek 等兼容网关）。"
+                    : "历史回复里的思维链会以 reasoning 字段随请求发回上游（OpenRouter 等）。"
+              }
+            >
+              <Select
+                value={draftPassback}
+                onChange={(e) =>
+                  setDraft({ ...draft, reasoningPassback: e.target.value as ReasoningPassback })
+                }
+              >
+                <option value="off">不回传</option>
+                <option value="reasoning_content">reasoning_content · DeepSeek 等</option>
+                <option value="reasoning">reasoning · OpenRouter 等</option>
+              </Select>
             </Field>
 
             {testResult && (

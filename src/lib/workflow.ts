@@ -286,15 +286,23 @@ export async function runWorkflow(params: {
               onEvent?.({ kind: "reasoning", nodeId: node.id, nodeTitle: node.title, message: full });
             },
           });
-          if (response.reasoning.trim()) reasoningParts.push(response.reasoning.trim());
+          const reasoningText = response.reasoning.trim();
+          if (reasoningText) reasoningParts.push(reasoningText);
+          // 推理原文跟着 assistant 消息进消息栈：下游若还有 llm 节点，
+          // 模型档案开了思维链回传时，上一节点的思考会随请求一起带给它
+          const assistant: ChatMessage = {
+            role: "assistant",
+            content: response.content,
+            ...(reasoningText ? { reasoning: reasoningText } : {}),
+          };
           if (response.aborted) {
             pushLog("已停止生成", "warn");
             next.text = response.content;
-            next.messages = [...next.messages, { role: "assistant", content: response.content }];
+            next.messages = [...next.messages, assistant];
             return;
           }
           next.text = response.content;
-          next.messages = [...next.messages, { role: "assistant", content: response.content }];
+          next.messages = [...next.messages, assistant];
           pushLog(`完成 · ${Date.now() - started}ms · ${response.content.length} 字`);
           if (response.usage?.total_tokens) {
             pushLog(`用量 ${response.usage.prompt_tokens ?? "?"} → ${response.usage.completion_tokens ?? "?"} tokens`);

@@ -5,6 +5,12 @@ export type Role = "system" | "user" | "assistant";
 export interface ChatMessage {
   role: Role;
   content: string;
+  /**
+   * 这条 assistant 消息的推理原文（思维链）。内部字段：装配时从历史的 `meta.reasoning`
+   * 带出，工作流上一个 `llm` 节点的回复也会把它交给下游节点；真正发请求时由 `llm.ts`
+   * 按模型档案的「思维链回传」设置换成对应字段名（reasoning_content / reasoning），关着就剥掉。
+   */
+  reasoning?: string;
 }
 
 /* ------------------------------- 上下文块 ------------------------------- */
@@ -76,6 +82,13 @@ export interface QuickPhrase {
   content: string;
 }
 
+/**
+ * 思维链回传：历史 assistant 消息里的推理原文，下一轮请求时以什么字段名发回上游。
+ * 各网关字段名不同，且 OpenAI 官方等严格校验字段的接口收到未知字段会直接报 400，
+ * 所以默认 `off`，在模型档案里按服务商显式打开。
+ */
+export type ReasoningPassback = "off" | "reasoning_content" | "reasoning";
+
 /** 一次请求实际用到的模型参数（由档案解析而来） */
 export interface ModelConfig {
   /** 完整 endpoint，原样请求，不做路径拼接，例如 https://api.openai.com/v1/chat/completions */
@@ -86,6 +99,8 @@ export interface ModelConfig {
    * 应用只额外注入 messages。
    */
   params: string;
+  /** 思维链回传字段名；缺省 / 不合法一律当 `off`（不回传） */
+  reasoningPassback?: ReasoningPassback;
 }
 
 /** 全局保存的一条命名模型档案 */
@@ -228,6 +243,7 @@ export interface MessageMeta {
   /**
    * 模型返回的推理文本（思维链，来自 reasoning_content / reasoning）。
    * 不放进正文：正文只留台词进气泡，推理只在活动流里实时铺开、结束后可展开回看。
+   * 模型档案打开了「思维链回传」时，装配历史会把它带回请求（见 `ChatMessage.reasoning`）。
    */
   reasoning?: string;
   /** 思考耗时（毫秒）：从第一个推理字到正文开始流出，摘要写成「思考 X 秒」 */

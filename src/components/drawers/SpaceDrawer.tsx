@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useStore } from "../../lib/store";
+import { reasoningPassbackEnabled, resolveModelConfig } from "../../lib/settings";
 import { validateWorkflow } from "../../lib/workflow";
 import { prepareReferenceImage } from "../../lib/image";
 import { countRounds, pickProfile } from "../../lib/profile";
@@ -58,6 +59,10 @@ export function SpaceDrawer() {
   const userName = useStore((s) => s.settings.userName);
   const imageEnabled = useStore((s) => s.settings.imageEnabled);
   const scriptTimeoutMs = useStore((s) => s.settings.scriptTimeoutMs);
+  // 当前模型档案开没开思维链回传：预览 / 试运行要按同一口径装配历史（带不带推理原文）
+  const echoReasoning = useStore((s) =>
+    reasoningPassbackEnabled(resolveModelConfig(s.settings)),
+  );
   const saveSpace = useStore((s) => s.saveSpace);
   const removeSpace = useStore((s) => s.removeSpace);
   const selectCharacter = useStore((s) => s.selectCharacter);
@@ -472,6 +477,7 @@ export function SpaceDrawer() {
               history={messages}
               userName={userName}
               imageEnabled={imageEnabled}
+              echoReasoning={echoReasoning}
             />
           )}
 
@@ -565,6 +571,7 @@ export function SpaceDrawer() {
                 messages={messages}
                 userName={userName}
                 imageEnabled={imageEnabled}
+                echoReasoning={echoReasoning}
                 timeoutMs={scriptTimeoutMs}
                 minHeight={260}
               />

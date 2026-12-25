@@ -44,6 +44,7 @@ export function ContextEditor({
   history,
   userName,
   imageEnabled,
+  echoReasoning = false,
 }: {
   space: Space;
   character: Character;
@@ -59,6 +60,8 @@ export function ContextEditor({
   userName: string;
   /** 实时绘制场景开关：关着时「生图 JSON 预设」不显示、也不参与装配 */
   imageEnabled: boolean;
+  /** 当前模型档案是否打开思维链回传：开着时预览里会标出历史消息带上的推理原文 */
+  echoReasoning?: boolean;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
@@ -107,8 +110,9 @@ export function ContextEditor({
         input: "（这里预览当前用户输入）",
         userName,
         imageEnabled,
+        echoReasoning,
       }),
-    [blocks, space, character, activeProfile, history, userName, imageEnabled],
+    [blocks, space, character, activeProfile, history, userName, imageEnabled, echoReasoning],
   );
 
   return (
@@ -531,6 +535,14 @@ export function ContextEditor({
                   {msg.role}
                 </span>
                 <span className="text-[10px] text-fg-subtle">{msg.content.length} 字</span>
+                {msg.reasoning && (
+                  <span
+                    className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-subtle"
+                    title="模型档案打开了思维链回传：这段推理原文会随请求发回上游"
+                  >
+                    含思维链 {msg.reasoning.length} 字
+                  </span>
+                )}
               </div>
               <p className="whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-fg-muted">
                 {msg.content}
